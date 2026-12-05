@@ -82,6 +82,29 @@ function readBudget(t) {
   return null;
 }
 
+// «ماکسیمم ایمپرشن»، «کمترین هزینه بیشترین ایمپرشن»، «اکسپوژر بالا»: the brief asks for the most impressions per toman
+const IMPS_RE = /ایمپرشن|ایمپرشن|impression|اکسپوژر|exposure|دیده ?شدن|بیشترین (?:مخاطب|بازدید|دیده|بیننده)|کمترین هزینه|ارزان‌?ترین|cpm|cpi/;
+// Persian month names as people type them (with or without «آ»)
+const FA_MONTHS = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور', 'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند'];
+const MONTH_RE = FA_MONTHS.map(m => m.replace(/^آ/, '[آا]')).join('|');
+const monthIdx = w => FA_MONTHS.findIndex(m => m.replace(/^آ/, 'ا') === w.replace(/^آ/, 'ا'));
+const monthLen = i => i < 6 ? 31 : i < 11 ? 30 : 29;
+/** days a brief asks for: «10 روز»، «20 تا 30 آذر»، «از 20 آذر تا 10 دی» (null when none) */
+function readDays(t) {
+  const r = t.match(new RegExp(`(\\d{1,2})\\s*(${MONTH_RE})?\\s*(?:تا|الی|–|-)\\s*(\\d{1,2})\\s*(${MONTH_RE})`));
+  if (r) {
+    const a = +r[1], b = +r[3], mb = monthIdx(r[4]), ma = r[2] ? monthIdx(r[2]) : mb;
+    if (a >= 1 && a <= 31 && b >= 1 && b <= 31 && ma >= 0 && mb >= 0) {
+      let days = 0;
+      if (ma === mb && b >= a) days = b - a + 1;
+      else for (let m = ma, d = a; ; m = (m + 1) % 12, d = 1) { if (m === mb) { days += b - d + 1; break; } days += monthLen(m) - d + 1; if (days > 400) break; }
+      if (days > 0 && days <= 366) return { days, period: `${a} ${FA_MONTHS[ma]} تا ${b} ${FA_MONTHS[mb]}` };
+    }
+  }
+  const d = t.match(/(\d{1,3})[\s\u200c]*روز/);
+  return d && +d[1] >= 1 && +d[1] <= 366 ? { days: +d[1], period: null } : null;
+}
+
 // read category, budget, months, districts and number of boards from free Persian text
 export function parseBrief(text) {
   const t = wordsToDigits(toLatin(text || '').replace(/ي/g, 'ی').replace(/ك/g, 'ک').toLowerCase())
@@ -95,7 +118,8 @@ export function parseBrief(text) {
   const budget = readBudget(t);
   const mm = t.match(/(\d+(?:\.\d+)?)[\s\u200c]*ماه/), wm = t.match(/(\d+)[\s\u200c]*هفته/);
   // billboards rent by the month: weeks round up to the months that cover them (6 weeks = 2 months, 4 weeks = 1)
-  const months = mm ? Math.max(1, Math.ceil(+mm[1])) : wm ? Math.max(1, Math.ceil(+wm[1] * 7 / 30 - 0.1)) : null;
+  const span = mm || wm ? null : readDays(t);
+  const months = mm ? Math.max(1, Math.ceil(+mm[1])) : wm ? Math.max(1, Math.ceil(+wm[1] * 7 / 30 - 0.1)) : span ? Math.max(1, Math.ceil(span.days / 31 - 0.05)) : null;
   // «منطقه 3»، «مناطق 2، 5 و 22» — a number followed by a unit (تا، بیلبورد، میلیون…) is not a district
   const districts = [], UNIT = /^\s*(?:تا|عدد|بیلبورد|سازه|تابلو|میلیون|میلیارد|هزار|ماه|هفته|روز|درصد|٪)/;
   for (const m of t.matchAll(/(?:منطقه|مناطق)\s*/g)) {
@@ -112,7 +136,7 @@ export function parseBrief(text) {
   // weeks asked for without a month count: the plan stays monthly (billboards rent by the month), but the
   // assistant says so instead of silently pricing a whole month
   const weeks = wm && !mm ? +wm[1] : null;
-  return { preset, budget, months, weeks, districts: [...new Set([...districts, ...andMore])].filter(n => n >= 1 && n <= 22), count: cm?.[1] ? +cm[1] : null };
+  return { preset, goal: IMPS_RE.test(t) ? 'imps' : null, days: span?.days || null, period: span?.period || null, budget, months, weeks, districts: [...new Set([...districts, ...andMore])].filter(n => n >= 1 && n <= 22), count: cm?.[1] ? +cm[1] : null };
 }
 
 // Specialty markets come in from the map data as general shopping places («میدان میوه و تره بار»، «بازار مصالح
@@ -160,7 +184,8 @@ export function planCampaign(o) {
       const d = distToShape(rings(h), st), w = (h.score / 100) * prox(d);
       if (w > 0) { fit += w; if (w > whyW) { whyW = w; why = { h, d: Math.round(d) }; } }
     }
-    if (!fit) return;
+    // most impressions for the money: every priced structure counts, near a target place or not
+    if (!fit && o.goal !== 'imps') return;
     if (!canBuy(st)) { notForSale++; return; }
     const info = structInfo(st);
     // monthly impressions and cost per impression (تومان) when the structure is priced
@@ -168,6 +193,7 @@ export function planCampaign(o) {
     boards.push({ st, fit, why, score: info.score, valueIdx: info.valueIdx, imp: info.imp, mImp, price, cpi: price && mImp ? price / mImp : null });
   });
   const maxFit = Math.max(1e-9, ...boards.map(b => b.fit));
+  // (with goal «imps», structures far from every target place have fit 0 and fitPct 0)
   boards.forEach(b => {
     b.fitPct = Math.round(100 * Math.min(1, b.fit / maxFit) ** 0.6);
     b.total = Math.round(b.score != null ? 0.6 * b.fitPct + 0.4 * b.score : b.fitPct);
@@ -176,7 +202,8 @@ export function planCampaign(o) {
 
   // budget plan: best boards first, skipping ones that no longer fit the budget; no two boards within 300 m
   const months = o.months || 1;
-  const cap = o.count || (o.budget ? 40 : 8);
+  // «most impressions» spreads the budget over as many cheap structures as it buys; otherwise a plan stays readable
+  const cap = o.count || (o.budget ? (o.goal === 'imps' ? 150 : 40) : 8);
   const pick = order => {
     const plan = []; let spent = 0;
     for (const b of order) {
@@ -193,7 +220,13 @@ export function planCampaign(o) {
   // With a budget, the most relevant board first can spend it all on one expensive structure. A second plan
   // orders by relevant impressions per toman (impressions × category fit ÷ price, fit 30+ only); it is used
   // when it reaches clearly more of the right audience (15%+).
-  if (o.budget) {
+  if (o.goal === 'imps') {
+    // «بیشترین ایمپرشن»: cheapest impressions first. For a category, only structures that suit it (fit 30+) and
+    // their impressions weighted by that fit; for «بیشترین رفت‌وآمد», every structure in the area.
+    const anyFit = preset.k === 'reach';
+    const val = b => (b.mImp || 0) * (anyFit ? 1 : b.fitPct / 100);
+    ({ plan, spent } = pick(boards.filter(b => b.price && b.mImp && (anyFit || b.fitPct >= 30)).sort((a, b) => val(b) / b.price - val(a) / a.price)));
+  } else if (o.budget) {
     const reach = b => (b.mImp || 0) * b.fitPct / 100;
     const alt = pick(boards.filter(b => b.price && b.mImp && b.fitPct >= 30).sort((a, b) => reach(b) / b.price - reach(a) / a.price));
     const total = p => p.plan.reduce((a, b) => a + reach(b), 0);
