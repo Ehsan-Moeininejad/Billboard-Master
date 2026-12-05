@@ -74,8 +74,8 @@ export function cleanModelText(t) {
     const lat = (l.match(/[A-Za-z]/g) || []).length, fa = (l.match(/[\u0600-\u06FF]/g) || []).length;
     return !(lat >= 20 && lat > fa * 1.5);
   });
-  s = keep.join('\n').replace(/\n{3,}/g, '\n\n').replace(/[\s?]+$/, '');
-  if ((s.match(/\*\*/g) || []).length % 2) s = s.replace(/\s*\*\*\s*$/, ''); // an unpaired ** left at the cut
+  s = keep.join('\n').replace(/\n{3,}/g, '\n\n').replace(/[\s?"'`]+$/, '');
+  if ((s.match(/\*\*/g) || []).length % 2) s = s.replace(/\s*\*\*[\s"'`]*$/, ''); // an unpaired ** left at the cut
   s = s.trim();
   return (s.match(/[\u0600-\u06FF]/g) || []).length >= 40 ? s : '';
 }
