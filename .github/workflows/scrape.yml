@@ -1,0 +1,113 @@
+name: Monthly listings scrape
+
+# Once a month: fresh billboard listings (structures and listed prices, every city) straight from the source sites
+# (billboardiha.com, irbillboard.com, aradholding.com) with the Rasamap scraper (MIT). The Rasamap dataset itself
+# is not updated often, so without this the monthly rebuild only re-reads old listings.
+# The source sites are Iranian and may refuse foreign servers: the run checks first and stops quietly when they do;
+# the site then keeps the last accepted listings (Actions cache «scraped-listings-…») or the Rasamap dataset.
+# An accepted run starts «Weekly data update» with force_market, so every city's structures are rebuilt from it.
+on:
+  schedule:
+    - cron: '23 21 24 * *'   # the 25th of each month, 00:53 Tehran
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: data
+  cancel-in-progress: false
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Last accepted listings
+        uses: actions/cache/restore@v4
+        with:
+          path: data/scraped
+          key: scraped-listings-${{ github.run_id }}
+          restore-keys: scraped-listings-
+      - name: Get the scraper (Rasamap, MIT)
+        run: |
+          mkdir -p rs/scraper/data rs/public/images/scraped
+          base=https://raw.githubusercontent.com/alireza-zareian/Rasamap-Repository/main/scraper
+          for f in scraper.py scraper_billboardiha.py scraper_aradholding.py image_utils.py traffic_formula.py; do
+            curl -fsSL "$base/$f" -o "rs/scraper/$f"
+          done
+          # last accepted run first (its geocodes and listings), else the Rasamap dataset
+          if [ -f data/scraped/billboards.json ]; then cp data/scraped/billboards.json rs/scraper/data/billboards.json; else curl -fsSL "$base/data/billboards.json" -o rs/scraper/data/billboards.json; fi
+          if [ -f data/scraped/geocode_cache.json ]; then cp data/scraped/geocode_cache.json rs/scraper/data/geocode_cache.json; else curl -fsSL "$base/data/geocode_cache.json" -o rs/scraper/data/geocode_cache.json || true; fi
+          pip install --quiet requests beautifulsoup4 pillow
+      - name: Earlier scraper state
+        uses: actions/cache/restore@v4
+        with:
+          path: rs/scraper/data/scrape_state.json
+          key: scrape-state-${{ github.run_id }}
+          restore-keys: scrape-state-
+      - name: Can this server reach the source sites?
+        id: probe
+        run: |
+          python3 - <<'PY'
+          import os, requests
+          ok = 0
+          for u in ["https://billboardiha.com", "https://irbillboard.com", "https://aradholding.com"]:
+              try:
+                  r = requests.get(u, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
+                  good = r.status_code < 400 and "<html" in r.text.lower()
+              except Exception as e:
+                  good = False; print(u, "unreachable:", type(e).__name__)
+              else:
+                  print(u, r.status_code)
+              ok += good
+          open(os.environ["GITHUB_OUTPUT"], "a").write(f"reachable={'yes' if ok >= 1 else 'no'}\n")
+          PY
+      - name: Scrape
+        id: scrape
+        if: steps.probe.outputs.reachable == 'yes'
+        continue-on-error: true
+        timeout-minutes: 300
+        env:
+          NESHAN_API_KEY: ${{ secrets.NESHAN_KEY }}
+        working-directory: rs/scraper
+        run: python3 ../../scripts/scrape-listings.py .
+      - name: Keep the scraper state for next month
+        if: always() && steps.probe.outputs.reachable == 'yes'
+        uses: actions/cache/save@v4
+        with:
+          path: rs/scraper/data/scrape_state.json
+          key: scrape-state-${{ github.run_id }}
+      - name: Accept the new listings
+        id: accept
+        if: steps.probe.outputs.reachable == 'yes'
+        run: |
+          if python3 scripts/check-scraped.py rs/scraper/data/billboards.json rs/scraper/data/geocode_cache.json; then
+            echo "accepted=yes" >> "$GITHUB_OUTPUT"
+          fi
+      # kept in the Actions cache, not in git (a few MB that change every month); the weekly update reads it from there
+      - name: Keep the accepted listings for the weekly update
+        if: steps.accept.outputs.accepted == 'yes'
+        uses: actions/cache/save@v4
+        with:
+          path: data/scraped
+          key: scraped-listings-${{ github.run_id }}
+      - name: Rebuild every city from the new listings
+        if: steps.accept.outputs.accepted == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run data.yml --ref main -f force_market=true
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Monthly listings scrape"
+            echo "- source sites reachable from GitHub: ${{ steps.probe.outputs.reachable }}"
+            echo "- scrape: ${{ steps.scrape.outcome }}"
+            echo "- accepted: ${{ steps.accept.outputs.accepted || 'no' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
