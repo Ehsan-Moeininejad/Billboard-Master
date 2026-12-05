@@ -90,7 +90,7 @@ export function parseOsmDistricts(res, opts = null) {
     const n = +m[1];
     if (n < 1 || n > 22) continue;
     // stitch outer ways into rings
-    const segs = (el.members || []).filter(x => x.type === 'way' && x.role !== 'inner' && x.geometry).map(x => x.geometry.map(g => [g.lat, g.lon]));
+    const segs = (el.members || []).filter(x => x.type === 'way' && x.role !== 'inner' && x.geometry).map(x => x.geometry.filter(g => g && Number.isFinite(g.lat) && Number.isFinite(g.lon)).map(g => [g.lat, g.lon])).filter(s => s.length > 1);
     const rings = [];
     while (segs.length) {
       let ring = segs.shift();
