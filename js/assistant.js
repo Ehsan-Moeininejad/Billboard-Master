@@ -93,46 +93,34 @@ async function openrouterFree(key) {
   return ids;
 }
 
+// Each provider is a chain of attempts (its models, best first). All chains run side by side and the first reply
+// that matches the plan is shown, so a slow or busy model never holds the answer up; a chain moves on at once
+// when a model fails, times out (ATTEMPT_MS) or writes something the plan check rejects. When nothing usable
+// arrives within ANSWER_MS, the built-in writer answers: there is always a reply.
+const ATTEMPT_MS = 22000, ANSWER_MS = 45000;
+const oa = (url, model, headers = {}) => async (sys, user) => ({ text: openaiText(await post(url, { model, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }], temperature: 0.5, max_tokens: 1100 }, headers, ATTEMPT_MS)), model });
 function providers(keys) {
-  const list = [];
-  if (keys.openrouter) list.push({ name: 'OpenRouter', run: async (sys, user) => {
-    let last;
-    for (const id of await openrouterFree(keys.openrouter)) {
-      try { return { text: openaiText(await post('https://openrouter.ai/api/v1/chat/completions', { model: id, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }], temperature: 0.5, max_tokens: 1100 }, { Authorization: `Bearer ${keys.openrouter}`, 'X-Title': 'Billboard-Master' })), model: id.replace(/:free$/, '') }; } catch (e) { last = e; }
-    }
-    throw last || new Error('no free model');
-  } });
-  if (keys.gemini) list.push({ name: 'Gemini', run: async (sys, user) => {
-    let last;
-    for (const m of ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash']) {
-      try {
-        const j = await post(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(keys.gemini)}`, { systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: 'user', parts: [{ text: user }] }], generationConfig: { temperature: 0.5, maxOutputTokens: 1100 } });
-        const t = j?.candidates?.[0]?.content?.parts?.map(p => p.text).join(''); if (t?.trim()) return { text: t, model: m };
-      } catch (e) { last = e; }
-    }
-    throw last || new Error('gemini');
-  } });
-  if (keys.groq) list.push({ name: 'Groq', run: async (sys, user) => {
-    let last;
-    for (const m of ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'llama-3.1-8b-instant']) {
-      try { return { text: openaiText(await post('https://api.groq.com/openai/v1/chat/completions', { model: m, messages: [{ role: 'system', content: sys }, { role: 'user', content: user }], temperature: 0.5, max_tokens: 1100 }, { Authorization: `Bearer ${keys.groq}` })), model: m }; } catch (e) { last = e; }
-    }
-    throw last || new Error('groq');
-  } });
-  // keyless: Pollinations (shared free tier, about one reply per 30 s per network)
-  list.push({ name: 'Pollinations', run: async (sys, user, short) => {
-    try { return { text: openaiText(await post('https://text.pollinations.ai/openai', { model: 'openai', messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] })), model: 'openai' }; } catch { /* try the plain endpoint */ }
-    // the plain endpoint takes the request in the address, so it gets the short form of the data: a cut JSON
-    // would hide the structures and the model would answer that there are none
-    const q = (short || user).length <= 2600 ? short || user : null;
-    if (!q) throw new Error('request too long for the plain endpoint');
-    const u = `https://text.pollinations.ai/${encodeURIComponent(q)}?model=openai&system=${encodeURIComponent(sys.slice(0, 1500))}`;
-    const r = await fetch(u, { signal: AbortSignal.timeout(40000) });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const t = await r.text(); if (!t.trim() || /^\s*\{"status"/.test(t)) throw new Error('empty');
-    return { text: t, model: 'openai' };
-  } });
-  return list;
+  const chains = [];
+  if (keys.openrouter) chains.push({ name: 'OpenRouter', attempts: async () => (await openrouterFree(keys.openrouter)).map(id => ({ model: id.replace(/:free$/, ''), run: oa('https://openrouter.ai/api/v1/chat/completions', id, { Authorization: `Bearer ${keys.openrouter}`, 'X-Title': 'Billboard-Master' }) })) });
+  if (keys.gemini) chains.push({ name: 'Gemini', attempts: async () => ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'].map(m => ({ model: m, run: async (sys, user) => {
+    const j = await post(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(keys.gemini)}`, { systemInstruction: { parts: [{ text: sys }] }, contents: [{ role: 'user', parts: [{ text: user }] }], generationConfig: { temperature: 0.5, maxOutputTokens: 1100 } }, {}, ATTEMPT_MS);
+    const t = j?.candidates?.[0]?.content?.parts?.map(p => p.text).join(''); if (!t?.trim()) throw new Error('empty'); return { text: t, model: m };
+  } })) });
+  if (keys.groq) chains.push({ name: 'Groq', attempts: async () => ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'llama-3.1-8b-instant'].map(m => ({ model: m, run: oa('https://api.groq.com/openai/v1/chat/completions', m, { Authorization: `Bearer ${keys.groq}` }) })) });
+  // keyless: Pollinations (shared free tier, about one reply per 30 s per network); its models one after another,
+  // the plain endpoint last with the short form of the data (a cut JSON would hide the structures)
+  chains.push({ name: 'Pollinations', attempts: async () => [
+    { model: 'openai', run: async (sys, user) => ({ text: openaiText(await post('https://text.pollinations.ai/openai', { model: 'openai', messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] }, {}, ATTEMPT_MS)), model: 'openai' }) },
+    { model: 'openai-fast', run: async (sys, user) => ({ text: openaiText(await post('https://text.pollinations.ai/openai', { model: 'openai-fast', messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] }, {}, ATTEMPT_MS)), model: 'openai-fast' }) },
+    { model: 'openai-fast', run: async (sys, user, short) => {
+      const q = short || user; if (q.length > 2600) throw new Error('request too long for the plain endpoint');
+      const r = await fetch(`https://text.pollinations.ai/${encodeURIComponent(q)}?model=openai-fast&system=${encodeURIComponent(sys.slice(0, 1500))}`, { signal: AbortSignal.timeout(ATTEMPT_MS) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const t = await r.text(); if (!t.trim() || /^\s*\{"status"/.test(t)) throw new Error('empty');
+      return { text: t, model: 'openai-fast' };
+    } },
+  ] });
+  return chains;
 }
 
 const SYSTEM = `تو مشاور رسانه و تبلیغات محیطی تیم مارکتینگ دیجی‌کالا در شهر ${CITY.fa} هستی. فقط به فارسی و با اعداد لاتین (0-9) جواب بده، کوتاه و کاربردی (حداکثر 230 کلمه).
@@ -259,19 +247,32 @@ export function createAssistant(ctx) {
 
   async function answer(text, params) {
     const R = await run(params);
-    let reply = null, via = 'موتور داخلی سایت';
-    let tcheck = null;
     const names = ctx.structures().map(st => st.name);
-    for (const p of providers(keys)) {
-      try {
-        const r = await p.run(SYSTEM, `درخواست: ${text}\n\nداده سایت (JSON):\n${contextJSON(params, R)}`, `درخواست: ${text}\n\nداده سایت (JSON):\n${contextJSON(params, R, true)}`);
-        const t = cleanModelText(latin(r.text)); if (!t) throw new Error('unusable reply');
-        const c = checkText(t, params, R, names);
-        if (!c.ok) { tcheck = { rejected: `${p.name}`, ...c }; console.warn('assistant: reply does not match the data', c); continue; }
-        reply = t; via = `${p.name} · ${r.model}`; tcheck = { ...c, model: true }; break;
-      } catch (e) { console.warn('assistant', p.name, e.message); }
+    const user = `درخواست: ${text}\n\nداده سایت (JSON):\n${contextJSON(params, R)}`, short = `درخواست: ${text}\n\nداده سایت (JSON):\n${contextJSON(params, R, true)}`;
+    let done = false, rejected = null;
+    const chain = async c => {
+      for (const at of await c.attempts().catch(() => [])) {
+        if (done) break;
+        try {
+          const r = await at.run(SYSTEM, user, short);
+          if (done) break;
+          const t = cleanModelText(latin(r.text)); if (!t) throw new Error('unusable reply');
+          const ck = checkText(t, params, R, names);
+          if (!ck.ok) { rejected = { rejected: c.name, ...ck }; console.warn('assistant: reply does not match the data', c.name, at.model, ck); continue; }
+          return { reply: t, via: `${c.name} · ${r.model}`, tcheck: { ...ck, model: true } };
+        } catch (e) { console.warn('assistant', c.name, at.model, e.message); }
+      }
+      throw new Error('no reply');
+    };
+    const deadline = new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ANSWER_MS));
+    try {
+      const got = await Promise.race([Promise.any(providers(keys).map(chain)), deadline]);
+      done = true;
+      return { ...got, R };
+    } catch {
+      done = true;
+      return { reply: localText(params, R), via: 'موتور داخلی سایت', R, tcheck: rejected };
     }
-    return { reply: reply || localText(params, R), via, R, tcheck };
   }
 
   // each city's structures and hotspots live on its own page: a brief for another city is carried over to that page
@@ -362,7 +363,7 @@ export function createAssistant(ctx) {
       <div class="as-body" id="asBody">
         ${msgs.length ? list : `<div class="as-intro"><p>بگویید چه چیزی را تبلیغ می‌کنید، با چه بودجه‌ای، چند ماه و کجای ${CITY.fa}. سازه‌ها و محل‌های تجمع مرتبط را پیشنهاد می‌دهم و برای طراحی بیلبورد هم ایده می‌دهم.</p>
           <div class="as-sugg">${SUGGEST.map(s => `<button data-as="sugg">${esc(s)}</button>`).join('')}</div></div>`}
-        ${busy ? '<div class="as-msg ai as-wait"><span class="as-typing"><i></i><i></i><i></i></span><small>در حال پیدا کردن سازه‌ها و نوشتن پیشنهاد؛ تا حدود 30 ثانیه</small></div>' : ''}
+        ${busy ? '<div class="as-msg ai as-wait"><span class="as-typing"><i></i><i></i><i></i></span><small>در حال پیدا کردن سازه‌ها و نوشتن پیشنهاد؛ حداکثر 45 ثانیه</small></div>' : ''}
       </div>
       <form class="as-input" data-as="form"><textarea rows="2" placeholder="مثلاً: کمپین گوشی موبایل، 20 میلیارد، 1 ماه، منطقه 3 و 6" ${busy ? 'disabled' : ''}></textarea><button class="btn btn-primary" ${busy ? 'disabled' : ''}>${icon('back')}</button></form>`;
     if (!busy) el.querySelector('textarea')?.focus({ preventScroll: true });
