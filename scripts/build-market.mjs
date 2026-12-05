@@ -80,7 +80,8 @@ function loadRoads() {
     for (const el of osm.elements || []) {
       const name = el.tags?.['name:fa'] || el.tags?.name; if (!name || !el.geometry) continue;
       if (!byName.has(name)) byName.set(name, []);
-      byName.get(name).push(el.geometry.map(g => [g.lat, g.lon]));
+      const line = el.geometry.filter(g => g && Number.isFinite(g.lat) && Number.isFinite(g.lon)).map(g => [g.lat, g.lon]); // mirrors can put null points in
+      if (line.length > 1) byName.get(name).push(line);
     }
     return [...byName].map(([name, lines]) => ({ name, lines, cls: 'osm' }));
   }
