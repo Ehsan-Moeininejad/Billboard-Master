@@ -53,6 +53,16 @@ async function nominatim(q, slug) {
   } catch { return null; }
 }
 
+// a full address («میدان ونک، ضلع شمالی، روبروی …») often finds nothing; try shorter forms of it
+const KIND_RE = /^(بیلبورد|تابلو|برایت\s*بورد|استرابورد|تلویزیون\s+شهری|لمپوست|سازه)\s+/;
+function queriesFor(r) {
+  const out = [];
+  const add = q => { q = (q || '').replace(/\s+/g, ' ').trim(); if (q.length > 2 && !out.includes(q)) out.push(q); };
+  add(r.address); add((r.address || '').split(/[،,]/)[0]);
+  add(r.name); add((r.name || '').split(/[،,]/)[0].replace(KIND_RE, ''));
+  return out.slice(0, 3);
+}
+
 async function readFile(file) {
   if (/\.csv$/i.test(file.name) || file.type === 'text/csv') {
     const text = await file.text();
@@ -85,7 +95,7 @@ async function analyse(file) {
     const [market] = await Promise.all([getJSON(`${dataDir(X.city)}/market.json`), loadSaved()]);
     const items = market?.items || [];
     const geo = await geocoderFor(X.city);
-    let nomLeft = 60;
+    let nomLeft = 90;
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       X.progress = `پیدا کردن مکان و تطبیق… ${i + 1} از ${rows.length}`; if (i % 5 === 0) draw();
@@ -96,7 +106,11 @@ async function analyse(file) {
       if (!r.coords && !m) {
         const g = geo.geocode(`${r.address || ''} ${r.name}`);
         if (g) { r.coords = [g.lat, g.lng]; r.loc = 'geocoded'; r.via = g.via; }
-        else if (nomLeft-- > 0 && (r.address || r.name)) { const p = await nominatim(r.address || r.name, X.city); if (p) { r.coords = p; r.loc = 'geocoded'; r.via = 'جستجوی OpenStreetMap'; } }
+        else for (const q of queriesFor(r)) {
+          if (nomLeft-- <= 0) break;
+          const p = await nominatim(q, X.city);
+          if (p) { r.coords = p; r.loc = 'geocoded'; r.via = 'جستجوی OpenStreetMap'; break; }
+        }
         if (r.coords) m = matchRow(r, items, { exact: false });
       }
       if (m) { r.match = m.item; r.matchHow = m.how; if (!r.coords) { r.coords = [m.item.lat, m.item.lng]; r.loc = 'matched'; } }
