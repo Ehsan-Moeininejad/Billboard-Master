@@ -54,8 +54,14 @@ function parseSpeed(v) {
   return Number.isFinite(x) && x > 10 ? x : null;
 }
 
+// Some Overpass mirrors put null (or a point without coordinates) into a way's geometry where a node is
+// missing; those points are skipped so one odd answer cannot break the whole road set.
+export const geomLine = geometry => (geometry || []).filter(g => g && Number.isFinite(g.lat) && Number.isFinite(g.lon)).map(g => [g.lat, g.lon]);
+
+/** OSM way → road object; null when fewer than two usable points remain. */
 export function shapeWay(e) {
-  const line = e.geometry.map(g => [g.lat, g.lon]);
+  const line = geomLine(e.geometry);
+  if (line.length < 2) return null;
   const tags = e.tags || {};
   const cls = ROAD_CLASSES[tags.highway] ? tags.highway : 'secondary';
   const oneway = tags.oneway === 'yes' || tags.oneway === '1' || tags.oneway === '-1' ||
@@ -103,14 +109,14 @@ export async function roadsInBbox(b, classes = ['motorway', 'trunk', 'primary'])
   const bb = b.map(v => v.toFixed(5)).join(',');
   const q = `[out:json][timeout:40];way["highway"~"^(${classes.join('|')})$"](${bb});out tags geom;`;
   const res = await overpass(q, 45000);
-  return (res.elements || []).filter(e => e.type === 'way' && e.geometry?.length > 1).map(shapeWay);
+  return (res.elements || []).filter(e => e.type === 'way' && e.geometry?.length > 1).map(shapeWay).filter(Boolean);
 }
 
 /** Major roads within `radius` metres of a point, each snapped. Sorted nearest first. Live from Overpass. */
 export async function roadsNear(lat, lng, radius = 90) {
   const q = `[out:json][timeout:20];way(around:${radius},${lat},${lng})["highway"~"^(${ROAD_QUERY})$"];out tags geom;`;
   const res = await overpass(q, 15000);
-  const ways = (res.elements || []).filter(e => e.type === 'way' && e.geometry?.length > 1).map(shapeWay);
+  const ways = (res.elements || []).filter(e => e.type === 'way' && e.geometry?.length > 1).map(shapeWay).filter(Boolean);
   return rankRoadsNear(ways, lat, lng, 0); // Overpass already kept only the roads within the radius
 }
 
@@ -196,8 +202,8 @@ export async function highwayNetwork() {
   return (res.elements || []).filter(e => e.geometry).map(e => ({
     cls: e.tags.highway,
     name: e.tags['name:fa'] || e.tags.name || '',
-    line: e.geometry.map(g => [g.lat, g.lon]),
-  }));
+    line: geomLine(e.geometry),
+  })).filter(w => w.line.length > 1);
 }
 
 // ── Search (OSM, free) ─────────────────────────────────────
