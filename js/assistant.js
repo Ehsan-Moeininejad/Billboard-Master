@@ -61,6 +61,24 @@ async function post(url, body, headers = {}, ms = 35000) {
   return r.json();
 }
 const openaiText = j => { const t = j?.choices?.[0]?.message?.content; if (!t || !t.trim()) throw new Error('empty'); return t; };
+// Free models sometimes leak their own machinery into the reply: an end-of-message token (<|im_end|>, </s>…)
+// followed by notes to themselves, a <think> block, or English self-talk. Keep only the answer; an empty
+// result counts as no answer, so the next model (or the built-in writer) is used instead.
+export function cleanModelText(t) {
+  let s = String(t || '').replace(/<think>[\s\S]*?<\/think>/gi, '');
+  const stop = s.search(/<\|[a-z_]*\|>|<\/?s>|<\/\|im_end\|>|<\|endoftext\|>/i);
+  if (stop >= 0) s = s.slice(0, stop);
+  const lines = s.split('\n');
+  // drop lines that are mostly English (brand names like IRBillboard inside Persian text stay)
+  const keep = lines.filter(l => {
+    const lat = (l.match(/[A-Za-z]/g) || []).length, fa = (l.match(/[\u0600-\u06FF]/g) || []).length;
+    return !(lat >= 20 && lat > fa * 1.5);
+  });
+  s = keep.join('\n').replace(/\n{3,}/g, '\n\n').replace(/[\s?]+$/, '');
+  if ((s.match(/\*\*/g) || []).length % 2) s = s.replace(/\s*\*\*\s*$/, ''); // an unpaired ** left at the cut
+  s = s.trim();
+  return (s.match(/[\u0600-\u06FF]/g) || []).length >= 40 ? s : '';
+}
 
 async function openrouterFree(key) {
   const c = store.get(MODELS_STORE);
@@ -117,6 +135,63 @@ const SYSTEM = `تو مشاور رسانه و تبلیغات محیطی تیم �
 داده‌ای که در پیام کاربر به شکل JSON می‌آید از موتور خود سایت است: هات‌اسپات‌های مرتبط (محل تجمع مخاطب) و سازه‌های بیلبورد پیشنهادی با قیمت ماهانه. فقط از همین سازه‌ها و محل‌ها نام ببر؛ سازه، قیمت، منطقه، سرعت یا عدد دیگری از خودت نساز. شهر همیشه همان فیلد city در JSON است (${CITY.fa})؛ از شهر دیگری نام نبر. شماره منطقه را فقط اگر در JSON آمده بنویس. تیترهای طراحی درباره دسته کالای کمپین باشند، نه درباره نام محل‌ها.
 ساختار پاسخ: 1) **استراتژی** در 2-3 جمله؛ 2) **سازه‌های اولویت‌دار** (3 تا 5 مورد با دلیل کوتاه، با همان نام‌ها و هزینه هر ایمپرشن هرکدام از JSON)؛ در استراتژی ایمپرشن کل کمپین و هزینه هر ایمپرشن کل را هم بگو؛ 3) **محل‌های هدف و زمان‌بندی**؛ 4) **ایده طراحی بیلبورد**: 2 تا 3 تیتر کوتاه (حداکثر 7 کلمه) و یک نکته طراحی متناسب با سرعت عبور. اگر سؤال ربطی به کمپین ندارد، کوتاه و بر اساس همین داده جواب بده.`;
 
+// ── plan check ──────────────────────────────────────────────
+// Every plan is checked against the request and the data before it is shown: budget, city, districts, spacing,
+// count and how fresh the prices are. The model's text is checked too: every structure it names must be in the
+// plan and every amount it gives must come from the data (with rounding); a text that invents either is not shown.
+const DAY = 864e5;
+export function checkPlan(params, R, districtOf, now = Date.now()) {
+  const items = [], plan = R.plan;
+  const ok = (good, t) => items.push({ s: good ? 'ok' : 'warn', t });
+  if (params.budget) {
+    ok(R.spent <= params.budget * 1.0001, R.spent <= params.budget * 1.0001
+      ? `هزینه ${fmtToman(R.spent)} تومان از بودجه ${fmtToman(params.budget)} (${Math.round(100 * R.spent / params.budget)}٪)`
+      : `هزینه ${fmtToman(R.spent)} تومان از بودجه ${fmtToman(params.budget)} بیشتر است`);
+  } else items.push({ s: 'info', t: 'بودجه در درخواست نیامده؛ بهترین سازه‌ها بدون سقف هزینه آمده‌اند' });
+  if (!plan.length) return items;
+  const [[s, w], [n, e]] = CITY.bounds;
+  const outCity = plan.filter(b => b.st.lat < s || b.st.lat > n || b.st.lng < w || b.st.lng > e);
+  ok(!outCity.length, outCity.length ? `${outCity.length} سازه بیرون از محدوده ${CITY.fa}` : `همه سازه‌ها در ${CITY.fa}`);
+  if (params.districts?.length) {
+    const out = plan.filter(b => !params.districts.includes(districtOf(b.st.lat, b.st.lng)));
+    ok(!out.length, out.length ? `${out.length} سازه بیرون از منطقه ${params.districts.join('، ')}` : `همه در منطقه ${params.districts.join('، ')}`);
+  }
+  if (params.count) ok(plan.length <= params.count, `${plan.length} سازه از ${params.count} سازه خواسته‌شده`);
+  let close = 0;
+  plan.forEach((a, i) => plan.slice(i + 1).forEach(b => { if (Math.hypot((a.st.lat - b.st.lat) * 110540, (a.st.lng - b.st.lng) * 111320 * Math.cos(a.st.lat * Math.PI / 180)) < 300) close++; }));
+  ok(!close, close ? `${close} جفت سازه کمتر از 300 متر از هم` : 'سازه‌ها دست‌کم 300 متر از هم فاصله دارند');
+  const unpriced = plan.filter(b => !b.price).length;
+  if (unpriced) ok(false, `${unpriced} سازه قیمت ندارد و در هزینه حساب نشده`);
+  const est = plan.filter(b => b.st.priceEstimated).length;
+  const ages = plan.map(b => b.st.priceUpdated && Date.parse(b.st.priceUpdated)).filter(Boolean);
+  const oldest = ages.length ? Math.floor((now - Math.min(...ages)) / DAY) : null;
+  if (est || (oldest != null && oldest > 45)) ok(false, `قیمت‌ها${est ? `: ${est} مورد برآوردی` : ''}${oldest != null && oldest > 45 ? `${est ? '،' : ':'} قدیمی‌ترین ${oldest} روز پیش` : ''}؛ قبل از خرید استعلام بگیرید`);
+  else ok(true, 'قیمت‌ها اعلام‌شده و تازه‌اند');
+  if (R.notForSale) items.push({ s: 'info', t: `${R.notForSale} سازه به‌خاطر قوانین مجری (فقط باندل) کنار گذاشته شد` });
+  return items;
+}
+
+// amounts in a text: «7,576»، «2.6 میلیون»، «19.64 میلیارد»
+function amounts(text) {
+  const out = [];
+  for (const m of latin(text).matchAll(/(\d[\d,٬]*(?:\.\d+)?)\s*(میلیارد|میلیون|هزار)?/g)) {
+    const v = parseFloat(m[1].replace(/[,٬]/g, '')) * ({ میلیارد: 1e9, میلیون: 1e6, هزار: 1e3 }[m[2]] || 1);
+    if (v >= 1000 && !(v >= 1395 && v <= 1415 && !m[2])) out.push({ v, s: m[0].trim() }); // skip Persian years
+  }
+  return out;
+}
+export function checkText(text, params, R, allNames) {
+  const sent = R.plan.slice(0, 10);
+  const known = [params.budget, params.budget && R.spent && params.budget - R.spent, R.spent, R.imps, R.cpi, R.cpi && R.cpi * 1000, R.minBudget, R.spent && R.spent / R.months, R.imps && R.imps / R.months];
+  sent.forEach(b => known.push(b.price, b.price && b.price * R.months, b.mImp, b.mImp && b.mImp * R.months, b.cpi, b.cpi && b.cpi * 1000, b.why?.d));
+  const near = v => known.some(k => k && Math.abs(k - v) <= Math.max(1, k * 0.03));
+  const badNums = amounts(text).filter(a => !near(a.v)).map(a => a.s);
+  const planNames = sent.map(b => b.st.name), spotNames = R.spots.slice(0, 8).map(h => h.title);
+  const badNames = [...new Set(allNames)].filter(nm => nm && nm.length >= 6 && text.includes(nm) && !planNames.includes(nm)
+    && !planNames.some(p => p.includes(nm)) && !spotNames.some(t => t.includes(nm)));
+  return { badNums, badNames, ok: !badNums.length && badNames.length < 2 };
+}
+
 // ── assistant UI ────────────────────────────────────────────
 export function createAssistant(ctx) {
   // ctx: { $, icon, toast, copyText, hot, structures(), structInfo(st), districtOf(lat,lng), ensureScores(), focusStructure(id) }
@@ -133,13 +208,14 @@ export function createAssistant(ctx) {
     const preset = PRESETS.find(p => p.k === params.preset) || PRESETS.find(p => p.k === 'reach');
     const hotspots = await ctx.hot.ready();
     await ctx.ensureScores().catch(() => {});
-    return { preset, ...planCampaign({ preset, hotspots, structures: ctx.structures(), structInfo: ctx.structInfo, rings: ctx.hot.rings, districtOf: ctx.districtOf, districts: params.districts, budget: params.budget, months: params.months, count: params.count }) };
+    return { preset, ...planCampaign({ preset, hotspots, structures: ctx.structures(), structInfo: ctx.structInfo, rings: ctx.hot.rings, districtOf: ctx.districtOf, districts: params.districts, budget: params.budget, months: params.months, count: params.count, priceOf: ctx.priceOf, canBuy: ctx.canBuy }) };
   }
 
   function contextJSON(params, R) {
     return JSON.stringify({
       city: CITY.fa, category: R.preset.fa, districts: params.districts?.length ? params.districts : `کل ${CITY.fa}`, budget_toman: params.budget || null, months: R.months,
-      planned_total_toman: R.spent || null, campaign_impressions: R.imps ? Math.round(R.imps) : null, cost_per_impression_toman: R.cpi ? Math.round(R.cpi) : null,
+      ...(params.weeks && params.weeks < 4.3 * R.months ? { requested_weeks: params.weeks, pricing_note: `اجاره سازه‌ها ماهانه است؛ برای ${params.weeks} هفته، حداقل ${R.months} ماه اجاره حساب شده. همین را به کاربر بگو.` } : {}),
+      planned_total_toman: R.spent || null, ...(R.minBudget ? { min_budget_toman: Math.round(R.minBudget), note: 'با این بودجه هیچ سازه‌ای خریدنی نیست؛ حداقل بودجه لازم min_budget_toman است. همین را بگو و سازه‌ای پیشنهاد نکن.' } : {}), campaign_impressions: R.imps ? Math.round(R.imps) : null, cost_per_impression_toman: R.cpi ? Math.round(R.cpi) : null,
       hotspots: R.spots.slice(0, 8).map(h => ({ name: h.title, type: TYPE_BY_KEY[h.t].fa + (h.t === 'bourse' ? ` (${BOURSE[h.sub]?.fa})` : ''), district: h.dist ? `منطقه ${h.dist}` : null, potential: h.score, peak: ctx.hot.peak(h.t) })),
       billboards: R.plan.slice(0, 10).map(b => ({ name: b.st.name, type: b.st.type, owner: b.st.owner || '', district: ctx.districtOf(b.st.lat, b.st.lng) ? `منطقه ${ctx.districtOf(b.st.lat, b.st.lng)}` : null, monthly_toman: b.price, monthly_impressions: b.mImp ? Math.round(b.mImp) : null, cost_per_impression_toman: b.cpi ? Math.round(b.cpi) : null, traffic_score: b.score, category_fit: b.fitPct, near: b.why ? `${b.why.h.title} (${b.why.d} m)` : '' })),
     });
@@ -151,10 +227,11 @@ export function createAssistant(ctx) {
     const types = [...new Set(R.spots.slice(0, 6).map(h => h.t))];
     const lines = [
       `**استراتژی:** برای «${R.preset.fa}»${where}، ${R.spots.length} محل تجمع مرتبط پیدا شد${top.length ? `؛ قوی‌ترین‌ها: ${top.join('، ')}` : ''}. پیشنهاد روی سازه‌هایی است که داخل یا در مسیر رسیدن به این محل‌ها هستند و امتیاز ترافیکی بالاتری دارند.`,
-      R.plan.length ? `**برنامه:** ${R.plan.length} سازه${R.spent ? `، حدود ${fmtToman(R.spent)} تومان برای ${R.months} ماه${params.budget ? ` از بودجه ${fmtToman(params.budget)}` : ''}` : ''}${R.imps ? `؛ حدود ${fmtCount(R.imps)} ایمپرشن${R.cpi ? `، هر ایمپرشن به‌طور میانگین ${fmtNum(R.cpi)} تومان` : ''}` : ''}. فهرست کامل و دلیل هر انتخاب در کارت پایین است.` : (ctx.structures().length ? `**برنامه:** سازه‌ای با قیمت مشخص که در این محدوده و بودجه جا شود پیدا نشد؛ بودجه یا منطقه را تغییر دهید.` : `**برنامه:** فهرست سازه‌های ${CITY.fa} هنوز بارگذاری نشده؛ چند ثانیه بعد «به‌روزرسانی» را بزنید.`),
+      R.plan.length ? `**برنامه:** ${R.plan.length} سازه${R.spent ? `، حدود ${fmtToman(R.spent)} تومان برای ${R.months} ماه${params.budget ? ` از بودجه ${fmtToman(params.budget)}` : ''}` : ''}${R.imps ? `؛ حدود ${fmtCount(R.imps)} ایمپرشن${R.cpi ? `، هر ایمپرشن به‌طور میانگین ${fmtNum(R.cpi)} تومان` : ''}` : ''}. فهرست کامل و دلیل هر انتخاب در کارت پایین است.` : (ctx.structures().length ? `**برنامه:** سازه‌ای با قیمت مشخص که در این محدوده و بودجه جا شود پیدا نشد.${R.minBudget ? ` ارزان‌ترین سازه مرتبط برای ${R.months} ماه حدود ${fmtToman(R.minBudget)} تومان است؛ بودجه را دست‌کم همین‌قدر بگذارید یا منطقه را بازتر کنید.` : ' بودجه یا منطقه را تغییر دهید.'}` : `**برنامه:** فهرست سازه‌های ${CITY.fa} هنوز بارگذاری نشده؛ چند ثانیه بعد «به‌روزرسانی» را بزنید.`),
       `**زمان‌بندی:** ${types.slice(0, 3).map(t => `${TYPE_BY_KEY[t].short}: ${ctx.hot.peak(t)}`).join(' · ')}`,
       `**ایده طراحی:** ${(IDEAS[R.preset.k] || IDEAS.reach).join(' یا ')}. در مسیرهای سریع حداکثر 7 کلمه، لوگو بزرگ و تضاد رنگ بالا؛ کنار بورس‌ها و مال‌ها می‌شود پیشنهاد قیمت یا تخفیف مشخص گذاشت.`,
     ];
+    if (params.weeks && params.weeks < 4.3 * R.months) lines.unshift(`اجاره سازه‌ها ماهانه است؛ برای ${params.weeks} هفته، هزینه و ایمپرشن بر پایه حداقل ${R.months} ماه اجاره آمده است.`);
     if (!params.preset) lines.unshift('دسته کالا را از متن تشخیص ندادم؛ پیشنهاد بر اساس «بیشترین رفت‌وآمد» است. دسته را از کارت پایین عوض کنید.');
     return lines.join('\n\n');
   }
@@ -162,10 +239,18 @@ export function createAssistant(ctx) {
   async function answer(text, params) {
     const R = await run(params);
     let reply = null, via = 'موتور داخلی سایت';
+    let tcheck = null;
+    const names = ctx.structures().map(st => st.name);
     for (const p of providers(keys)) {
-      try { const r = await p.run(SYSTEM, `درخواست: ${text}\n\nداده سایت (JSON):\n${contextJSON(params, R)}`); reply = latin(r.text).trim(); via = `${p.name} · ${r.model}`; break; } catch (e) { console.warn('assistant', p.name, e.message); }
+      try {
+        const r = await p.run(SYSTEM, `درخواست: ${text}\n\nداده سایت (JSON):\n${contextJSON(params, R)}`);
+        const t = cleanModelText(latin(r.text)); if (!t) throw new Error('unusable reply');
+        const c = checkText(t, params, R, names);
+        if (!c.ok) { tcheck = { rejected: `${p.name}`, ...c }; console.warn('assistant: reply does not match the data', c); continue; }
+        reply = t; via = `${p.name} · ${r.model}`; tcheck = { ...c, model: true }; break;
+      } catch (e) { console.warn('assistant', p.name, e.message); }
     }
-    return { reply: reply || localText(params, R), via, R };
+    return { reply: reply || localText(params, R), via, R, tcheck };
   }
 
   // each city's structures and hotspots live on its own page: a brief for another city is carried over to that page
@@ -187,8 +272,8 @@ export function createAssistant(ctx) {
     msgs.push({ role: 'user', text });
     busy = true; render(); scrollDown();
     try {
-      const { reply, via, R } = await answer(text, params);
-      msgs.push({ role: 'ai', text: reply, via, params: { ...params, preset: params.preset || R.preset.k } });
+      const { reply, via, R, tcheck } = await answer(text, params);
+      msgs.push({ role: 'ai', text: reply, via, tcheck, params: { ...params, preset: params.preset || R.preset.k } });
       results.set(msgs.length - 1, R);
     } catch (e) {
       console.error(e);
@@ -222,12 +307,23 @@ export function createAssistant(ctx) {
       <div class="as-sec">سازه‌های پیشنهادی <b>${R.plan.length}</b>${R.spent ? ` · ${fmtToman(R.spent)} تومان برای ${R.months} ماه` : ''}</div>
       ${R.plan.length && R.imps ? `<div class="as-total"><span>ایمپرشن کل کمپین <b>${fmtCount(R.imps)}</b></span>${R.cpi ? `<span>هزینه هر ایمپرشن <b>${fmtNum(R.cpi)}</b> تومان</span><span>CPM <b>${fmtNum(R.cpi * 1000)}</b></span>` : ''}</div>` : ''}
       <div class="as-rows">${rows || '<span class="as-empty">سازه‌ای پیدا نشد</span>'}</div>
+      ${checkHTML(m, P, R)}
       ${R.plan.length > 8 ? `<button class="linkish as-more" data-as="more" data-i="${i}">${expanded.has(i) ? 'نمایش کمتر' : `نمایش همه ${R.plan.length} سازه`}</button>` : ''}
       <div class="as-acts">
         <button data-as="show" data-i="${i}">${icon('flame')} محل‌ها روی نقشه</button>
         <button data-as="copy" data-i="${i}">${icon('copy')} کپی برنامه</button>
       </div>
     </div>`;
+  }
+
+  function checkHTML(m, P, R) {
+    const items = checkPlan(P, R, ctx.districtOf);
+    const tc = m.tcheck;
+    if (tc?.model) items.push({ s: tc.badNames.length ? 'warn' : 'ok', t: tc.badNames.length ? `متن به «${esc(tc.badNames[0])}» اشاره کرده که در برنامه نیست` : 'نام‌ها و عددهای متن با برنامه می‌خوانند' });
+    else if (tc?.rejected) items.push({ s: 'info', t: `پاسخ ${esc(tc.rejected)} با داده‌ها نمی‌خواند (${tc.badNums.length ? `عدد ${esc(tc.badNums[0])}` : `نام «${esc(tc.badNames[0])}»`})؛ متن از موتور داخلی سایت است` });
+    const icon2 = { ok: '✓', warn: '!', info: 'i' };
+    return `<details class="as-check" ${items.some(x => x.s === 'warn') ? 'open' : ''}><summary>بررسی برنامه <b class="${items.some(x => x.s === 'warn') ? 'warn' : 'ok'}">${items.some(x => x.s === 'warn') ? 'نیاز به توجه' : 'درست است'}</b></summary>
+      <ul>${items.map(x => `<li class="${x.s}"><i>${icon2[x.s]}</i>${x.t}</li>`).join('')}</ul></details>`;
   }
 
   function render() {
