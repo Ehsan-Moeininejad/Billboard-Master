@@ -212,12 +212,23 @@ async function analyzeAt(lat, lng, opts = {}) {
   if (isMobile()) setPanelSize('');
   renderPanel(); drawAllSites();
 
+  // Roads come first from the prebuilt road file already in the browser (motorway … secondary): instant and
+  // independent of the public Overpass servers, which are often busy or broken. A point that is right on one of
+  // those roads needs nothing more. Otherwise Overpass is asked (it also knows smaller streets), and if it
+  // cannot be reached the prebuilt roads are used anyway, so the analysis never stops at «offline».
   let roads = [];
   let err = null;
-  try {
-    roads = await roadsNear(lat, lng, 90);
-    if (!roads.length) roads = await roadsNear(lat, lng, 220);
-  } catch (e) { err = e; }
+  const local = r => (net.roadsNearLocal && roadCache.ways.size ? net.roadsNearLocal(roadCache.ways.values(), lat, lng, r) : []);
+  const localNear = local(90);
+  if (localNear.length && localNear[0].snap.distance <= 35) roads = localNear;
+  else {
+    try {
+      roads = await roadsNear(lat, lng, 90);
+      if (!roads.length) roads = await roadsNear(lat, lng, 220);
+    } catch (e) { err = e; }
+    if (!roads.length) roads = localNear.length ? localNear : local(220);
+    if (roads.length) err = null;
+  }
   if (!opts.save && state.selectedId !== site.id && !existing && state.draft !== site) return; // user moved on
 
   if (roads.length) {
@@ -1257,7 +1268,9 @@ async function toggleHighways(on) {
   if (hwLayer) { hwLayer.addTo(map); return; }
   toast('در حال بارگذاری شبکه بزرگراه‌ها…');
   try {
-    const ways = await highwayNetwork();
+    // the prebuilt road file already holds every motorway and trunk; Overpass only when it is missing
+    const pre = [...roadCache.ways.values()].filter(w => w.cls === 'motorway' || w.cls === 'trunk');
+    const ways = pre.length > 50 ? pre : await highwayNetwork();
     const renderer = L.canvas({ padding: 0.3 });
     hwLayer = L.layerGroup(ways.map(w => L.polyline(w.line, {
       color: w.cls === 'motorway' ? '#5B8CFF' : '#8E6BFF', weight: w.cls === 'motorway' ? 3 : 2, opacity: 0.55, renderer, interactive: false,
