@@ -108,6 +108,8 @@ async function init() {
       structInfo: st => { const r = rankById.get(st.id), pe = state.plan.entries?.find(x => x.id === st.id); return { score: pe?.score ?? r?.score ?? null, valueIdx: pe?.valueIdx ?? null, imp: pe?.ev?.dailyImp ?? r?.imp ?? null, mImp: pe?.ev?.weeklyImp ? pe.ev.weeklyImp * 30 / 7 : r?.imp ? r.imp * WEEK.reduce((a, d) => a + d.f, 0) * 30 / 7 : null }; },
       districtOf: (lat, lng) => state.districts ? districtOf(lat, lng, state.districts) : null,
       ensureScores: () => evaluateMarket(),
+      // district boundaries load in the background; a brief naming districts waits for them
+      ensureDistricts: () => loadDistricts(),
       // the same monthly price and agency rules as the campaign planner (negotiated price, discounts, bundle-only)
       priceOf: st => monthlyPrice(st, state.pricing),
       canBuy: st => !(st.owner && ruleFor(state.pricing, st.owner).bundleOnly) && !state.pricing.bundles.some(b => b.only && b.ids.includes(st.id)),
