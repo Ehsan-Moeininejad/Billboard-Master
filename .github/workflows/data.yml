@@ -45,6 +45,12 @@ jobs:
         run: |
           mkdir -p .cache
           cp data/market.json .cache/prev-market.json 2>/dev/null || true
+      - name: Last monthly scrape of the source sites (scrape.yml), if any
+        uses: actions/cache/restore@v4
+        with:
+          path: data/scraped
+          key: scraped-listings-${{ github.run_id }}
+          restore-keys: scraped-listings-
       - name: Download market listings
         id: download
         run: |
