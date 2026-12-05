@@ -102,8 +102,15 @@ export function normaliseRows(raw) {
 // ── matching an uploaded row to a structure already on the map ──
 const KY = 110540, KX = lat => 111320 * Math.cos(lat * Math.PI / 180);
 export const meters = (a, b) => Math.hypot((a[0] - b[0]) * KY, (a[1] - b[1]) * KX(a[0]));
-const STOPW = new Set(['بزرگراه', 'خیابان', 'بلوار', 'پل', 'عابر', 'تقاطع', 'به', 'سمت', 'از', 'شهید', 'روبروی', 'مسیر', 'بیلبورد', 'تابلو', 'و', 'در', 'قبل', 'بعد', 'نرسیده', 'عرشه']);
+// words that say where on a road, not which road or place: shared directions («شمال به جنوب») or kinds («برایت بورد»)
+// must not make two different structures look alike
+const STOPW = new Set(['بزرگراه', 'خیابان', 'بلوار', 'پل', 'عابر', 'تقاطع', 'به', 'سمت', 'از', 'شهید', 'روبروی', 'مسیر', 'بیلبورد', 'تابلو', 'و', 'در', 'قبل', 'بعد', 'نرسیده', 'عرشه',
+  'شمال', 'جنوب', 'شرق', 'غرب', 'شمالی', 'جنوبی', 'شرقی', 'غربی', 'ضلع', 'نبش', 'جهت', 'ابتدای', 'انتهای', 'کنار', 'نزدیک', 'روبه', 'رو', 'روبرو', 'ورودی', 'خروجی',
+  'اتوبان', 'آزادراه', 'میدان', 'چهارراه', 'کوچه', 'سه', 'راه', 'برایت', 'بورد', 'استرابورد', 'سازه', 'تلویزیون', 'شهری', 'دیجیتال', 'لمپوست', 'تبلیغاتی']);
 const words = s => new Set(nfa(s).split(/[\s،,\-–()]+/).filter(w => w.length > 1 && !STOPW.has(w)));
+// travel direction written in the name: «شمال به جنوب» and «شرق به غرب» are two different faces, never one structure
+function axisOf(s) { const m = nfa(s).match(/(شمال|جنوب|شرق|غرب)\S*\s+(?:به|بسمت|سمت)\s+(شمال|جنوب|شرق|غرب)/); return m ? m[1] + '>' + m[2] : null; }
+export function sameDirection(a, b) { const x = axisOf(a), y = axisOf(b); return !x || !y || x === y; }
 export function nameSim(a, b) { const A = words(a), B = words(b); if (!A.size || !B.size) return 0; let n = 0; A.forEach(w => { if (B.has(w)) n++; }); return n / Math.min(A.size, B.size); }
 
 /** best existing structure for a row: same code, or close by with the same kind and a similar name */
@@ -118,7 +125,9 @@ export function matchRow(row, items, { exact = true } = {}) {
     const d = meters(row.coords, [x.lat, x.lng]);
     if (d > (exact ? 250 : 600)) continue;
     if ((x.type === 'bridge') !== isBridge) continue;
-    const sim = nameSim(row.name + ' ' + (row.address || ''), (x.name || '') + ' ' + (x.address || ''));
+    const rowText = row.name + ' ' + (row.address || ''), xText = (x.name || '') + ' ' + (x.address || '');
+    if (!sameDirection(rowText, xText)) continue;
+    const sim = nameSim(rowText, xText);
     const ok = exact ? (d <= 60 || (d <= 250 && sim >= 0.5)) : sim >= 0.6;
     if (!ok) continue;
     const score = d - sim * 150;
