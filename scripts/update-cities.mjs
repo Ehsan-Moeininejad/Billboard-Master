@@ -27,10 +27,11 @@ const state = readJSON('data/cities-state.json', {});
 const prevManifest = readJSON('data/cities.json', { cities: {} });
 const report = { at: new Date().toISOString(), all: ALL, cities: {} };
 
-// cities whose heavy data is missing or oldest come first
-const heavy = ALL ? [...OTHER_CITIES] : [...OTHER_CITIES]
-  .sort((a, b) => (state[a]?.roadsAt || '').localeCompare(state[b]?.roadsAt || ''))
-  .slice(0, PER_WEEK);
+// cities whose heavy data is missing or oldest come first; any city last refreshed 25+ days ago joins this week's
+// batch too, so every city's roads, hotspots and traffic are at most about a month old
+const MONTHLY_MS = 25 * 864e5;
+const byAge = [...OTHER_CITIES].sort((a, b) => (state[a]?.roadsAt || '').localeCompare(state[b]?.roadsAt || ''));
+const heavy = ALL ? [...OTHER_CITIES] : byAge.filter((slug, i) => i < PER_WEEK || !state[slug]?.roadsAt || Date.now() - Date.parse(state[slug].roadsAt) > MONTHLY_MS);
 
 // roads, districts, hotspots for one city; true when the roads came through
 async function buildHeavy(slug, r, st) {
