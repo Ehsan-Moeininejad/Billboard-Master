@@ -120,9 +120,13 @@ function providers(keys) {
     throw last || new Error('groq');
   } });
   // keyless: Pollinations (shared free tier, about one reply per 30 s per network)
-  list.push({ name: 'Pollinations', run: async (sys, user) => {
+  list.push({ name: 'Pollinations', run: async (sys, user, short) => {
     try { return { text: openaiText(await post('https://text.pollinations.ai/openai', { model: 'openai', messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] })), model: 'openai' }; } catch { /* try the plain endpoint */ }
-    const u = `https://text.pollinations.ai/${encodeURIComponent(user.slice(0, 2600))}?model=openai&system=${encodeURIComponent(sys.slice(0, 1500))}`;
+    // the plain endpoint takes the request in the address, so it gets the short form of the data: a cut JSON
+    // would hide the structures and the model would answer that there are none
+    const q = (short || user).length <= 2600 ? short || user : null;
+    if (!q) throw new Error('request too long for the plain endpoint');
+    const u = `https://text.pollinations.ai/${encodeURIComponent(q)}?model=openai&system=${encodeURIComponent(sys.slice(0, 1500))}`;
     const r = await fetch(u, { signal: AbortSignal.timeout(40000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const t = await r.text(); if (!t.trim() || /^\s*\{"status"/.test(t)) throw new Error('empty');
@@ -132,7 +136,7 @@ function providers(keys) {
 }
 
 const SYSTEM = `تو مشاور رسانه و تبلیغات محیطی تیم مارکتینگ دیجی‌کالا در شهر ${CITY.fa} هستی. فقط به فارسی و با اعداد لاتین (0-9) جواب بده، کوتاه و کاربردی (حداکثر 230 کلمه).
-داده‌ای که در پیام کاربر به شکل JSON می‌آید از موتور خود سایت است: هات‌اسپات‌های مرتبط (محل تجمع مخاطب) و سازه‌های بیلبورد پیشنهادی با قیمت ماهانه. فقط از همین سازه‌ها و محل‌ها نام ببر؛ سازه، قیمت، منطقه، سرعت یا عدد دیگری از خودت نساز. شهر همیشه همان فیلد city در JSON است (${CITY.fa})؛ از شهر دیگری نام نبر. شماره منطقه را فقط اگر در JSON آمده بنویس. تیترهای طراحی درباره دسته کالای کمپین باشند، نه درباره نام محل‌ها.
+داده‌ای که در پیام کاربر به شکل JSON می‌آید از موتور خود سایت است: هات‌اسپات‌های مرتبط (محل تجمع مخاطب) و سازه‌های بیلبورد پیشنهادی با قیمت ماهانه. فقط از همین سازه‌ها و محل‌ها نام ببر؛ سازه، قیمت، منطقه، سرعت یا عدد دیگری از خودت نساز. شهر همیشه همان فیلد city در JSON است (${CITY.fa})؛ از شهر دیگری نام نبر. شماره منطقه را فقط اگر در JSON آمده بنویس. تیترهای طراحی درباره دسته کالای کمپین باشند، نه درباره نام محل‌ها؛ تخفیف، درصد، قیمت یا وعده‌ای که در درخواست نیامده در تیتر ننویس. اگر goal برابر imps است هدف بیشترین ایمپرشن با کمترین هزینه است؛ همین را توضیح بده. اگر period یا requested_days آمده، بگو اجاره سازه‌ها ماهانه است و هزینه بر پایه months حساب شده. عددها را با جداکننده هزارگان «,» بنویس (مثل 3,100,000)، نه با فاصله.
 ساختار پاسخ: 1) **استراتژی** در 2-3 جمله؛ 2) **سازه‌های اولویت‌دار** (3 تا 5 مورد با دلیل کوتاه، با همان نام‌ها و هزینه هر ایمپرشن هرکدام از JSON)؛ در استراتژی ایمپرشن کل کمپین و هزینه هر ایمپرشن کل را هم بگو؛ 3) **محل‌های هدف و زمان‌بندی**؛ 4) **ایده طراحی بیلبورد**: 2 تا 3 تیتر کوتاه (حداکثر 7 کلمه) و یک نکته طراحی متناسب با سرعت عبور. اگر سؤال ربطی به کمپین ندارد، کوتاه و بر اساس همین داده جواب بده.`;
 
 // ── plan check ──────────────────────────────────────────────
@@ -172,14 +176,18 @@ export function checkPlan(params, R, districtOf, now = Date.now()) {
   if (est || (oldest != null && oldest > 45)) ok(false, `قیمت‌ها${est ? `: ${est} مورد برآوردی` : ''}${oldest != null && oldest > 45 ? `${est ? '،' : ':'} قدیمی‌ترین ${oldest} روز پیش` : ''}؛ قبل از خرید استعلام بگیرید`);
   else ok(true, 'قیمت‌ها اعلام‌شده و تازه‌اند');
   if (R.notForSale) items.push({ s: 'info', t: `${R.notForSale} سازه به‌خاطر قوانین مجری (فقط باندل) کنار گذاشته شد` });
+  if (params.budget && R.spent < params.budget * 0.6) items.push({ s: 'info', t: `${fmtToman(params.budget - R.spent)} تومان از بودجه خرج نشد: سازه مناسب دیگری با قیمت مشخص در این محدوده نماند. ماه یا منطقه را بیشتر کنید، یا همین مبلغ را کنار بگذارید.` });
+  if (params.days) items.push({ s: 'info', t: `اجاره ماهانه است؛ ${params.days} روز درخواستی = ${R.months} ماه اجاره` });
   return items;
 }
 
 // amounts in a text: «7,576»، «2.6 میلیون»، «19.64 میلیارد»
 function amounts(text) {
   const out = [];
-  for (const m of latin(text).matchAll(/(\d[\d,٬]*(?:\.\d+)?)\s*(میلیارد|میلیون|هزار)?/g)) {
-    const v = parseFloat(m[1].replace(/[,٬]/g, '')) * ({ میلیارد: 1e9, میلیون: 1e6, هزار: 1e3 }[m[2]] || 1);
+  // «4 094 7441» or «5 000 000 0000»: digits split by spaces are read as one number, so a garbled amount is caught
+  const t = latin(text).replace(/(\d)[ \u00a0\u202f](?=\d)/g, '$1');
+  for (const m of t.matchAll(/(\d[\d,٬]*(?:\.\d+)?)\s*(میلیارد|بیلیون|میلیون|هزار)?/g)) {
+    const v = parseFloat(m[1].replace(/[,٬]/g, '')) * ({ میلیارد: 1e9, بیلیون: 1e9, میلیون: 1e6, هزار: 1e3 }[m[2]] || 1);
     if (v >= 1000 && !(v >= 1395 && v <= 1415 && !m[2])) out.push({ v, s: m[0].trim() }); // skip Persian years
   }
   return out;
@@ -193,7 +201,10 @@ export function checkText(text, params, R, allNames) {
   const planNames = sent.map(b => b.st.name), spotNames = R.spots.slice(0, 8).map(h => h.title);
   const badNames = [...new Set(allNames)].filter(nm => nm && nm.length >= 6 && text.includes(nm) && !planNames.includes(nm)
     && !planNames.some(p => p.includes(nm)) && !spotNames.some(t => t.includes(nm)));
-  return { badNums, badNames, ok: !badNums.length && badNames.length < 2 };
+  // a reply that names none of the planned structures, or says the data has none, does not describe this plan
+  const namesPlan = !sent.length || sent.slice(0, 5).some(b => text.includes(b.st.name) || text.includes(b.st.name.split(/[،,]/)[0].trim()));
+  const deniesData = sent.length > 0 && /(?:داده|اطلاعات)[^.\n]{0,40}(?:هیچ|وجود ندارد|ندارد|نیست|ثبت نشده)|هیچ سازه/.test(text);
+  return { badNums, badNames, namesPlan, deniesData, ok: !badNums.length && badNames.length < 2 && namesPlan && !deniesData };
 }
 
 // ── assistant UI ────────────────────────────────────────────
@@ -214,16 +225,18 @@ export function createAssistant(ctx) {
     await ctx.ensureScores().catch(() => {});
     // a brief sent right after the page opens could run before the district boundaries arrive and match nothing
     if (params.districts?.length) await ctx.ensureDistricts?.().catch(() => {});
-    return { preset, ...planCampaign({ preset, hotspots, structures: ctx.structures(), structInfo: ctx.structInfo, rings: ctx.hot.rings, districtOf: ctx.districtOf, districts: params.districts, budget: params.budget, months: params.months, count: params.count, priceOf: ctx.priceOf, canBuy: ctx.canBuy }) };
+    return { preset, ...planCampaign({ preset, hotspots, structures: ctx.structures(), structInfo: ctx.structInfo, rings: ctx.hot.rings, districtOf: ctx.districtOf, districts: params.districts, budget: params.budget, months: params.months, count: params.count, goal: params.goal, priceOf: ctx.priceOf, canBuy: ctx.canBuy }) };
   }
 
-  function contextJSON(params, R) {
+  function contextJSON(params, R, short = false) {
+    const nB = short ? 5 : 10, nH = short ? 4 : 8;
     return JSON.stringify({
-      city: CITY.fa, category: R.preset.fa, districts: params.districts?.length ? params.districts : `کل ${CITY.fa}`, budget_toman: params.budget || null, months: R.months,
+      city: CITY.fa, category: R.preset.fa, ...(params.goal ? { goal: params.goal } : {}), districts: params.districts?.length ? params.districts : `کل ${CITY.fa}`, budget_toman: params.budget || null, months: R.months,
       ...(params.weeks && params.weeks < 4.3 * R.months ? { requested_weeks: params.weeks, pricing_note: `اجاره سازه‌ها ماهانه است؛ برای ${params.weeks} هفته، حداقل ${R.months} ماه اجاره حساب شده. همین را به کاربر بگو.` } : {}),
+      ...(params.days ? { requested_days: params.days, ...(params.period ? { period: params.period } : {}), pricing_note: `اجاره سازه‌ها ماهانه است؛ برای ${params.days} روز، ${R.months} ماه اجاره حساب شده. همین را به کاربر بگو.` } : {}),
       planned_total_toman: R.spent || null, ...(R.minBudget ? { min_budget_toman: Math.round(R.minBudget), note: 'با این بودجه هیچ سازه‌ای خریدنی نیست؛ حداقل بودجه لازم min_budget_toman است. همین را بگو و سازه‌ای پیشنهاد نکن.' } : {}), campaign_impressions: R.imps ? Math.round(R.imps) : null, cost_per_impression_toman: R.cpi ? Math.round(R.cpi) : null,
-      hotspots: R.spots.slice(0, 8).map(h => ({ name: h.title, type: TYPE_BY_KEY[h.t].fa + (h.t === 'bourse' ? ` (${BOURSE[h.sub]?.fa})` : ''), district: h.dist ? `منطقه ${h.dist}` : null, potential: h.score, peak: ctx.hot.peak(h.t) })),
-      billboards: R.plan.slice(0, 10).map(b => ({ name: b.st.name, type: b.st.type, owner: b.st.owner || '', district: ctx.districtOf(b.st.lat, b.st.lng) ? `منطقه ${ctx.districtOf(b.st.lat, b.st.lng)}` : null, monthly_toman: b.price, monthly_impressions: b.mImp ? Math.round(b.mImp) : null, cost_per_impression_toman: b.cpi ? Math.round(b.cpi) : null, traffic_score: b.score, category_fit: b.fitPct, near: b.why ? `${b.why.h.title} (${b.why.d} m)` : '' })),
+      hotspots: R.spots.slice(0, nH).map(h => ({ name: h.title, type: TYPE_BY_KEY[h.t].fa + (h.t === 'bourse' ? ` (${BOURSE[h.sub]?.fa})` : ''), district: h.dist ? `منطقه ${h.dist}` : null, potential: h.score, peak: ctx.hot.peak(h.t) })),
+      billboards: R.plan.slice(0, nB).map(b => short ? { name: b.st.name, monthly_toman: b.price, monthly_impressions: b.mImp ? Math.round(b.mImp) : null, cost_per_impression_toman: b.cpi ? Math.round(b.cpi) : null } : { name: b.st.name, type: b.st.type, owner: b.st.owner || '', district: ctx.districtOf(b.st.lat, b.st.lng) ? `منطقه ${ctx.districtOf(b.st.lat, b.st.lng)}` : null, monthly_toman: b.price, monthly_impressions: b.mImp ? Math.round(b.mImp) : null, cost_per_impression_toman: b.cpi ? Math.round(b.cpi) : null, traffic_score: b.score, category_fit: b.fitPct, near: b.why ? `${b.why.h.title} (${b.why.d} m)` : '' }),
     });
   }
 
@@ -237,8 +250,10 @@ export function createAssistant(ctx) {
       `**زمان‌بندی:** ${types.slice(0, 3).map(t => `${TYPE_BY_KEY[t].short}: ${ctx.hot.peak(t)}`).join(' · ')}`,
       `**ایده طراحی:** ${(IDEAS[R.preset.k] || IDEAS.reach).join(' یا ')}. در مسیرهای سریع حداکثر 7 کلمه، لوگو بزرگ و تضاد رنگ بالا؛ کنار بورس‌ها و مال‌ها می‌شود پیشنهاد قیمت یا تخفیف مشخص گذاشت.`,
     ];
+    if (params.goal === 'imps') lines[0] = `**استراتژی:** هدف بیشترین ایمپرشن با کمترین هزینه است${where}؛ سازه‌ها به ترتیب ارزان‌ترین هزینه هر ایمپرشن${R.preset.k !== 'reach' ? ` (میان سازه‌های مناسب «${R.preset.fa}»)` : ''} انتخاب شده‌اند و دست‌کم 300 متر از هم فاصله دارند تا مخاطب تکراری کمتر شود.`;
+    if (params.days) lines.unshift(`اجاره سازه‌ها ماهانه است؛ برای ${params.period ? `بازه ${params.period} (${params.days} روز)` : `${params.days} روز`}، هزینه و ایمپرشن بر پایه ${R.months} ماه اجاره آمده است.`);
     if (params.weeks && params.weeks < 4.3 * R.months) lines.unshift(`اجاره سازه‌ها ماهانه است؛ برای ${params.weeks} هفته، هزینه و ایمپرشن بر پایه حداقل ${R.months} ماه اجاره آمده است.`);
-    if (!params.preset) lines.unshift('دسته کالا را از متن تشخیص ندادم؛ پیشنهاد بر اساس «بیشترین رفت‌وآمد» است. دسته را از کارت پایین عوض کنید.');
+    if (!params.preset && params.goal !== 'imps') lines.unshift('دسته کالا را از متن تشخیص ندادم؛ پیشنهاد بر اساس «بیشترین رفت‌وآمد» است. دسته را از کارت پایین عوض کنید.');
     return lines.join('\n\n');
   }
 
@@ -249,7 +264,7 @@ export function createAssistant(ctx) {
     const names = ctx.structures().map(st => st.name);
     for (const p of providers(keys)) {
       try {
-        const r = await p.run(SYSTEM, `درخواست: ${text}\n\nداده سایت (JSON):\n${contextJSON(params, R)}`);
+        const r = await p.run(SYSTEM, `درخواست: ${text}\n\nداده سایت (JSON):\n${contextJSON(params, R)}`, `درخواست: ${text}\n\nداده سایت (JSON):\n${contextJSON(params, R, true)}`);
         const t = cleanModelText(latin(r.text)); if (!t) throw new Error('unusable reply');
         const c = checkText(t, params, R, names);
         if (!c.ok) { tcheck = { rejected: `${p.name}`, ...c }; console.warn('assistant: reply does not match the data', c); continue; }
@@ -326,7 +341,7 @@ export function createAssistant(ctx) {
     const items = checkPlan(P, R, ctx.districtOf);
     const tc = m.tcheck;
     if (tc?.model) items.push({ s: tc.badNames.length ? 'warn' : 'ok', t: tc.badNames.length ? `متن به «${esc(tc.badNames[0])}» اشاره کرده که در برنامه نیست` : 'نام‌ها و عددهای متن با برنامه می‌خوانند' });
-    else if (tc?.rejected) items.push({ s: 'info', t: `پاسخ ${esc(tc.rejected)} با داده‌ها نمی‌خواند (${tc.badNums.length ? `عدد ${esc(tc.badNums[0])}` : `نام «${esc(tc.badNames[0])}»`})؛ متن از موتور داخلی سایت است` });
+    else if (tc?.rejected) items.push({ s: 'info', t: `پاسخ ${esc(tc.rejected)} با داده‌ها نمی‌خواند (${tc.badNums?.length ? `عدد ${esc(tc.badNums[0])}` : tc.badNames?.length ? `نام «${esc(tc.badNames[0])}»` : 'سازه‌های برنامه را نیاورده بود'})؛ متن از موتور داخلی سایت است` });
     const icon2 = { ok: '✓', warn: '!', info: 'i' };
     return `<details class="as-check" ${items.some(x => x.s === 'warn') ? 'open' : ''}><summary>بررسی برنامه <b class="${items.some(x => x.s === 'warn') ? 'warn' : 'ok'}">${items.some(x => x.s === 'warn') ? 'نیاز به توجه' : 'درست است'}</b></summary>
       <ul>${items.map(x => `<li class="${x.s}"><i>${icon2[x.s]}</i>${x.t}</li>`).join('')}</ul></details>`;
@@ -372,6 +387,7 @@ export function createAssistant(ctx) {
     return {
       preset: q('preset').value, budget: b > 0 ? b * 1e6 : null, months: Math.max(1, +latin(q('months').value) || 1),
       districts: latin(q('districts').value).split(/[^\d]+/).map(Number).filter(n => n >= 1 && n <= 22), count: msgs[i].params?.count || null,
+      goal: msgs[i].params?.goal || null,
     };
   }
 
