@@ -112,8 +112,13 @@ export const NESHAN_COLOR_RATIO = {
   green: 0.95, '#00ff00': 0.95, yellow: 0.70, orange: 0.45, red: 0.25, darkred: 0.15, '#8b0000': 0.15,
 };
 
+// tried in this order; a server that fails is skipped for a few minutes (js/net.js).
+// Dec 2026: overpass-api.de often «at capacity», kumi.systems and private.coffee answering with a broken
+// database; openstreetmap.fr and mail.ru keep the app (and the weekly build) going when they are down.
 export const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
+  'https://overpass.openstreetmap.fr/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
 ];
