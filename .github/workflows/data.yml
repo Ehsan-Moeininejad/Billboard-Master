@@ -52,6 +52,17 @@ jobs:
           base=https://raw.githubusercontent.com/alireza-zareian/Rasamap-Repository/main/scraper
           curl -fsSL "$base/data/billboards.json" -o .cache/rs/billboards.json
           curl -fsSL "$base/traffic_formula.py" -o .cache/rs/traffic_formula.py || true
+          # a monthly scrape of the source sites (scrape.yml) is newer than the Rasamap dataset: use it while it is
+          # under 40 days old and about as complete
+          if [ -f data/scraped/billboards.json ] && python3 -c "
+          import json, sys, time
+          m = json.load(open('data/scraped/meta.json'))
+          n, r = m['count'], len(json.load(open('.cache/rs/billboards.json')))
+          print('scraped', n, 'rasamap', r, 'age days', round((time.time() - m['at']) / 86400))
+          sys.exit(0 if time.time() - m['at'] < 40 * 86400 and n >= 0.6 * r else 1)"; then
+            cp data/scraped/billboards.json .cache/rs/billboards.json
+            echo "using the monthly scraped listings"
+          fi
       - name: Flag prices the source estimated itself
         run: |
           if [ -f .cache/rs/traffic_formula.py ]; then
@@ -78,6 +89,8 @@ jobs:
         continue-on-error: true
       - name: Team price feed (if configured)
         id: prices
+        env:
+          PRICE_SHEET_URL: ${{ vars.PRICE_SHEET_URL }}
         run: node scripts/update-prices.mjs
         continue-on-error: true
       - name: Commit snapshot
