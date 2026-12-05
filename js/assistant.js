@@ -148,7 +148,11 @@ export function checkPlan(params, R, districtOf, now = Date.now()) {
       ? `هزینه ${fmtToman(R.spent)} تومان از بودجه ${fmtToman(params.budget)} (${Math.round(100 * R.spent / params.budget)}٪)`
       : `هزینه ${fmtToman(R.spent)} تومان از بودجه ${fmtToman(params.budget)} بیشتر است`);
   } else items.push({ s: 'info', t: 'بودجه در درخواست نیامده؛ بهترین سازه‌ها بدون سقف هزینه آمده‌اند' });
-  if (!plan.length) return items;
+  if (!plan.length) {
+    // an empty plan is never «correct»: say what is missing instead of the budget line
+    return [{ s: 'warn', t: R.minBudget ? `بودجه از ارزان‌ترین سازه مرتبط (${fmtToman(R.minBudget)} تومان برای ${R.months} ماه) کمتر است`
+      : !R.spots.length ? 'محل مرتبطی با این دسته و منطقه پیدا نشد؛ منطقه یا دسته را تغییر دهید' : 'سازه‌ای با قیمت مشخص نزدیک این محل‌ها پیدا نشد' }];
+  }
   const [[s, w], [n, e]] = CITY.bounds;
   const outCity = plan.filter(b => b.st.lat < s || b.st.lat > n || b.st.lng < w || b.st.lng > e);
   ok(!outCity.length, outCity.length ? `${outCity.length} سازه بیرون از محدوده ${CITY.fa}` : `همه سازه‌ها در ${CITY.fa}`);
@@ -208,6 +212,8 @@ export function createAssistant(ctx) {
     const preset = PRESETS.find(p => p.k === params.preset) || PRESETS.find(p => p.k === 'reach');
     const hotspots = await ctx.hot.ready();
     await ctx.ensureScores().catch(() => {});
+    // a brief sent right after the page opens could run before the district boundaries arrive and match nothing
+    if (params.districts?.length) await ctx.ensureDistricts?.().catch(() => {});
     return { preset, ...planCampaign({ preset, hotspots, structures: ctx.structures(), structInfo: ctx.structInfo, rings: ctx.hot.rings, districtOf: ctx.districtOf, districts: params.districts, budget: params.budget, months: params.months, count: params.count, priceOf: ctx.priceOf, canBuy: ctx.canBuy }) };
   }
 
