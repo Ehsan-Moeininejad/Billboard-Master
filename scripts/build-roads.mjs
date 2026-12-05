@@ -18,6 +18,26 @@ const SLUG = (process.argv.find(a => a.startsWith('--city=')) || '--city=tehran'
 if (!CITIES[SLUG]) { console.error(`unknown city ${SLUG}`); process.exit(1); }
 const CITY = CITIES[SLUG], IS_TEHRAN = SLUG === 'tehran', DIR = cityDir(SLUG);
 mkdirSync(DIR, { recursive: true });
+
+// Tehran's roads and districts are built here at deploy time, not committed, so a fresh checkout has none.
+// Start from the files the live site serves now: when the public Overpass servers fail, the deploy keeps them
+// instead of going out without roads (which slows every road lookup on the map). A successful build replaces them.
+async function keepLive(file, valid) {
+  if (existsSync(file)) return;
+  const [owner, repo] = (process.env.GITHUB_REPOSITORY || '').split('/');
+  if (!owner || !repo) return;
+  try {
+    const r = await fetch(`https://${owner.toLowerCase()}.github.io/${repo}/${file}`, { signal: AbortSignal.timeout(60000) });
+    if (!r.ok) { console.warn(`live ${file}: HTTP ${r.status}`); return; }
+    const text = await r.text();
+    if (!valid(JSON.parse(text))) { console.warn(`live ${file}: unusable`); return; }
+    writeFileSync(file, text); console.log(`kept live ${file} as the fallback`);
+  } catch (e) { console.warn(`live ${file} not kept:`, e.message); }
+}
+if (IS_TEHRAN) {
+  await keepLive(`${DIR}/roads.json`, d => d?.ways?.length >= 500);
+  await keepLive(`${DIR}/districts.json`, d => Array.isArray(d) && d.length >= 15);
+}
 // other cities: roads over the whole map frame (ring roads, entries, suburbs with billboards); hotspots stay on the city box
 const BBOX = IS_TEHRAN ? [35.55, 51.10, 35.85, 51.65] : cityArea(SLUG);
 const result = { city: SLUG, roads: null, districts: null, hotspots: null, ...(IS_TEHRAN ? {} : { gazetteer: null }) };
@@ -70,7 +90,7 @@ let ok = true, plainRoads = [];
 try {
   const q = b => `[out:json][timeout:180];way["highway"~"^(${CLASSES.join('|')})$"](${b.join(',')});out tags geom;`;
   const res = await overpassTiled(q, BBOX);
-  const shaped = (res.elements || []).filter(e => e.type === 'way' && e.geometry?.length > 1).map(shapeWay);
+  const shaped = (res.elements || []).filter(e => e.type === 'way' && e.geometry?.length > 1).map(shapeWay).filter(Boolean);
   plainRoads = shaped.map(w => ({ name: w.name, line: w.line }));
   const ways = shaped.map(({ nameEn, ref, snap, ...w }) => ({ ...w, line: pack(w.line) }));
   if (ways.length < (IS_TEHRAN ? 500 : 60)) throw new Error(`only ${ways.length} roads returned`);
