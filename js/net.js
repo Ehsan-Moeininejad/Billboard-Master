@@ -18,20 +18,28 @@ async function fetchJSON(url, opts = {}, timeout = 20000) {
 }
 
 // ── Overpass ───────────────────────────────────────────────
+// Public Overpass servers fail in different ways: refuse when busy (502/504), hang, or answer 200 with an HTML
+// page or a «runtime error» remark when their database is broken. Each of those counts as a failure, and a server
+// that just failed is skipped for a few minutes so the next request does not wait on it again.
 let preferred = 0;
+const downUntil = new Map();
 async function overpass(q, timeout = 25000) {
   let lastErr;
-  for (let k = 0; k < OVERPASS_ENDPOINTS.length; k++) {
-    const i = (preferred + k) % OVERPASS_ENDPOINTS.length;
+  const now = Date.now();
+  const order = OVERPASS_ENDPOINTS.map((_, k) => (preferred + k) % OVERPASS_ENDPOINTS.length);
+  const live = order.filter(i => !(downUntil.get(i) > now));
+  for (const i of (live.length ? live : order)) {
     try {
       const res = await fetchJSON(OVERPASS_ENDPOINTS[i], {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: 'data=' + encodeURIComponent(q),
       }, timeout);
-      preferred = i;
+      if (res?.remark && /runtime error|timed out|out of memory/i.test(res.remark)) throw new Error(res.remark.slice(0, 120));
+      if (!Array.isArray(res?.elements)) throw new Error('not an Overpass answer');
+      preferred = i; downUntil.delete(i);
       return res;
-    } catch (e) { lastErr = e; }
+    } catch (e) { lastErr = e; downUntil.set(i, Date.now() + 5 * 60e3); }
   }
   throw lastErr || new Error('overpass unavailable');
 }
@@ -98,13 +106,43 @@ export async function roadsInBbox(b, classes = ['motorway', 'trunk', 'primary'])
   return (res.elements || []).filter(e => e.type === 'way' && e.geometry?.length > 1).map(shapeWay);
 }
 
-/** Major roads within `radius` metres of a point, each snapped. Sorted nearest first. */
+/** Major roads within `radius` metres of a point, each snapped. Sorted nearest first. Live from Overpass. */
 export async function roadsNear(lat, lng, radius = 90) {
   const q = `[out:json][timeout:20];way(around:${radius},${lat},${lng})["highway"~"^(${ROAD_QUERY})$"];out tags geom;`;
-  const res = await overpass(q);
-  const p = [lat, lng];
+  const res = await overpass(q, 15000);
   const ways = (res.elements || []).filter(e => e.type === 'way' && e.geometry?.length > 1).map(shapeWay);
+  return rankRoadsNear(ways, lat, lng, 0); // Overpass already kept only the roads within the radius
+}
+
+// rough bounding box of a road line, kept on the object so 10k+ prebuilt roads are filtered fast
+function lineBox(w) {
+  if (w._bb) return w._bb;
+  let s = 90, n = -90, west = 180, e = -180;
+  for (const [a, b] of w.line) { if (a < s) s = a; if (a > n) n = a; if (b < west) west = b; if (b > e) e = b; }
+  Object.defineProperty(w, '_bb', { value: [s, west, n, e], enumerable: false });
+  return w._bb;
+}
+
+/**
+ * Same as roadsNear, but from roads already in the browser (the prebuilt data/roads.json of the city),
+ * so a point can be analysed without any Overpass server. Covers motorway … secondary and the ramps.
+ */
+export function roadsNearLocal(allWays, lat, lng, radius = 90) {
+  const dLat = radius / 111000 + 0.0005, dLng = radius / (111000 * Math.cos(lat * Math.PI / 180)) + 0.0005;
+  const near = [];
+  for (const w of allWays) {
+    if (!w?.line?.length || w.line.length < 2) continue;
+    const [s, west, n, e] = lineBox(w);
+    if (lat < s - dLat || lat > n + dLat || lng < west - dLng || lng > e + dLng) continue;
+    near.push({ ...w, snap: null, twin: null });
+  }
+  return rankRoadsNear(near, lat, lng, radius);
+}
+
+function rankRoadsNear(ways, lat, lng, radius) {
+  const p = [lat, lng];
   ways.forEach(w => { w.snap = nearestOnLine(p, w.line); });
+  if (radius) ways = ways.filter(w => w.snap.distance <= radius);
 
   // pair split carriageways: same name & class, oneway, opposite bearing
   ways.forEach(w => {
@@ -116,7 +154,7 @@ export async function roadsNear(lat, lng, radius = 90) {
 
   // score: distance with a mild preference for bigger roads; de-duplicate same road
   const scored = ways
-    .map(w => ({ w, s: w.snap.distance - ROAD_CLASSES[w.cls].rank * 6 }))
+    .map(w => ({ w, s: w.snap.distance - (ROAD_CLASSES[w.cls]?.rank || 0) * 6 }))
     .sort((a, b) => a.s - b.s)
     .map(x => x.w);
   const seen = new Set();
