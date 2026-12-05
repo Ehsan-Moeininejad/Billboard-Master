@@ -108,6 +108,9 @@ async function init() {
       structInfo: st => { const r = rankById.get(st.id), pe = state.plan.entries?.find(x => x.id === st.id); return { score: pe?.score ?? r?.score ?? null, valueIdx: pe?.valueIdx ?? null, imp: pe?.ev?.dailyImp ?? r?.imp ?? null, mImp: pe?.ev?.weeklyImp ? pe.ev.weeklyImp * 30 / 7 : r?.imp ? r.imp * WEEK.reduce((a, d) => a + d.f, 0) * 30 / 7 : null }; },
       districtOf: (lat, lng) => state.districts ? districtOf(lat, lng, state.districts) : null,
       ensureScores: () => evaluateMarket(),
+      // the same monthly price and agency rules as the campaign planner (negotiated price, discounts, bundle-only)
+      priceOf: st => monthlyPrice(st, state.pricing),
+      canBuy: st => !(st.owner && ruleFor(state.pricing, st.owner).bundleOnly) && !state.pricing.bundles.some(b => b.only && b.ids.includes(st.id)),
     });
     $('#btnAssist').addEventListener('click', () => { closePops(); assistant.toggle(); });
     $('#btnAssist2').addEventListener('click', e => { e.stopPropagation(); closePops(); assistant.toggle(); });
@@ -137,7 +140,7 @@ async function init() {
   }
   updateDataChip();
   if (state.inventory.length) setStructuresLayer(true);
-  if (matchMedia('(pointer: coarse)').matches) $('#modeHint span').textContent = 'انگشت را روی هر نقطه از بزرگراه یا پل نگه دارید تا تحلیل شود';
+  $('#modeHint span').textContent = `${pickPhrase('هر نقطه از بزرگراه یا پل')} تا تحلیل شود`;
   setTimeout(() => $('#modeHint').classList.toggle('hide', state.sites.length > 0 || state.listTab !== 'sites'), 50);
   if (!welcomed()) setTimeout(openWelcome, 300);
 }
@@ -421,6 +424,12 @@ function setModeHint(text) {
   if (!text) { h.classList.add('hide'); return; }
   h.querySelector('span').textContent = text; h.classList.remove('hide');
 }
+// how a point is picked on this device: long-press on touch, left click when that is switched on (layers menu),
+// otherwise right click — every instruction uses this so the text always matches what actually works
+function pickPhrase(target) {
+  if (matchMedia('(pointer: coarse)').matches) return `انگشت را روی ${target} نگه دارید`;
+  return state.settings.clickAnalyze ? `روی ${target} کلیک کنید` : `روی ${target} کلیک راست کنید`;
+}
 
 function listHTML() {
   if (!state.sites.length) return emptyHTML();
@@ -516,7 +525,7 @@ function emptyHTML() {
     <h2>کدام سازه بیلبورد بهتر دیده می‌شود؟</h2>
     <p>نقطه را روی نقشه انتخاب کنید؛ بیلبوردسنج تردد، سرعت، زمان مواجهه و ایمپرشن تخمینی را محاسبه می‌کند و نقاط را کنار هم می‌گذارد.</p>
     <ol class="steps">
-      <li><i>1</i><div><b>روی بزرگراه یا پل کلیک کنید</b><span>معبر نزدیک خودکار شناسایی می‌شود. از لایه «سازه‌های بالقوه» هم می‌توانید پل‌های عابر را ببینید.</span></div></li>
+      <li><i>1</i><div><b>${pickPhrase('بزرگراه یا پل')}</b><span>معبر نزدیک خودکار شناسایی می‌شود. پل‌های عابر OpenStreetMap هم در لایه «سازه‌های موجود» (زوم 14 به بالا) دیده می‌شوند.</span></div></li>
       <li><i>2</i><div><b>سازه و جهت دید را مشخص کنید</b><span>نوع تابلو، جهت ترافیکی که آن را می‌بیند و قیمت اجاره ماهانه.</span></div></li>
       <li><i>3</i><div><b>مقایسه کنید و تصمیم بگیرید</b><span>امتیاز، CPM، ساعات طلایی، نقشه ارزش و بهینه‌ساز بودجه.</span></div></li>
     </ol>
@@ -1289,6 +1298,7 @@ async function toggleHighways(on) {
 const TILE = 0.02;
 let invLayer = null;
 const roadCache = { tiles: new Set(), ways: new Map() };
+let osmStructWarned = false;
 const rankById = new Map();
 let refreshTimer = null;
 
@@ -1328,7 +1338,8 @@ async function loadOsmStructures(bounds = map.getBounds()) {
     });
   } catch {
     m.need.forEach(n => structCache.tiles.delete(n[2]));
-    toast('بارگذاری سازه‌ها از OpenStreetMap ممکن نشد.', 'err');
+    // only the extra OSM layer is missing; the market structures are all there — say so once, calmly
+    if (!osmStructWarned) { osmStructWarned = true; toast('پل‌های عابر OpenStreetMap فعلاً در دسترس نیست؛ فهرست سازه‌های بازار کامل است', ''); }
   }
 }
 
@@ -1369,11 +1380,22 @@ async function preloadRoads() {
   const d = await net.staticRoads?.();
   if (!d) return;
   d.ways.forEach(w => roadCache.ways.set(w.osmId, w));
+  roadCache.bbox = d.bbox;
   // the file covers all of Tehran (the bbox is the city plus a margin), so every tile touching it counts as
   // loaded; otherwise edge tiles would trigger slow Overpass queries for empty desert
   const [s, w, n, e] = d.bbox;
   for (let la = Math.floor(s / TILE); la <= Math.floor(n / TILE); la++)
     for (let lo = Math.floor(w / TILE); lo <= Math.floor(e / TILE); lo++) roadCache.tiles.add(`${la}:${lo}`);
+}
+
+// The prebuilt road file covers the city plus a margin. For an area centred inside it, roads are taken from the
+// file only (no Overpass call, so no waiting and no failure when the public servers are down): the area and its
+// margin are clipped to the file. An area centred outside the file keeps its full margin and loads live roads.
+function insidePrebuilt(area, padded) {
+  const c = roadCache.bbox; if (!c) return padded;
+  const [s, w, n, e] = c, m = area.getCenter();
+  if (m.lat < s || m.lat > n || m.lng < w || m.lng > e) return padded;
+  return L.latLngBounds([Math.max(s, padded.getSouth()), Math.max(w, padded.getWest())], [Math.min(n, padded.getNorth()), Math.min(e, padded.getEast())]);
 }
 
 async function loadRoadsFor(bounds, classes = ['motorway', 'trunk', 'primary', 'secondary', 'motorway_link', 'trunk_link']) {
@@ -1418,14 +1440,17 @@ async function rankView() {
     list = list.filter(e => b.contains([e.lat, e.lng]));
     // OSM-only structures (pedestrian bridges etc.) are fetched per area, so only when zoomed in
     if (map.getZoom() >= 14 && !DEMO) {
-      try { await loadOsmStructures(b); await loadRoadsFor(b.pad(0.1)); } catch { /* keep market list */ }
+      try { await loadOsmStructures(b); await loadRoadsFor(insidePrebuilt(b, b.pad(0.1))); } catch { /* keep market list */ }
       const osm = [...structCache.items.values()].filter(x => b.contains([x.lat, x.lng]));
       extra = rankStructures(osm, [...roadCache.ways.values()], state.settings).filter(r => r.ranked)
         .map(r => ({ ...r, src: 'osm', ev: { dailyImp: r.imp, exp: r.exp, weeklyImp: r.imp * 7, dailyVeh: r.veh, weeklyExpSec: (r.seen || 0) * 7, weeklyViewSec: (r.view || 0) * 7, monthlyViewH: (r.view || 0) * 30 / 3600 }, monthly: null, cpm: null, valueIdx: null }));
     }
   }
   const f = state.invFilter || 'all';
-  list = [...list, ...extra].filter(x => f === 'all' || x.type === f || (f === 'bulletin' && x.type === 'ad'));
+  const all = [...list, ...extra], typeCounts = { all: all.length };
+  all.forEach(x => { const t = x.type === 'ad' ? 'bulletin' : x.type; typeCounts[t] = (typeCounts[t] || 0) + 1; });
+  state.rankTypeCounts = typeCounts; // shown on the type buttons; a type with none in scope is hidden
+  list = all.filter(x => f === 'all' || x.type === f || (f === 'bulletin' && x.type === 'ad'));
   const get = SCOPE_SORT[S.sort]?.[1] || SCOPE_SORT.score[1];
   list.sort((a, b) => get(b) - get(a));
   rankById.clear();
@@ -1713,7 +1738,7 @@ function inventoryHTML() {
       ${S.mode === 'district' ? distPickerHTML() : ''}
       ${S.query ? `<div class="q-chip">${icon('search')}<span>جستجو: <b>${esc(S.query.label || S.query.raw)}</b>${rk.status === 'ready' ? ` · ${num(list.length)} سازه` : ''}</span><button data-act="sc-q-clear" aria-label="پاک کردن جستجو">${icon('close')}</button></div>` : ''}
       <div class="sort-row"><span class="field-l">مرتب‌سازی</span><div class="seg seg-sm">${Object.entries(SCOPE_SORT).map(([k, [l]]) => `<button class="${S.sort === k ? 'on' : ''}" data-act="sc-sort" data-v="${k}">${l}</button>`).join('')}</div></div>
-      <div class="seg seg-sm">${types.map(t => `<button class="${f === t ? 'on' : ''}" data-act="inv-filter" data-v="${t}">${t === 'all' ? 'همه' : TYPE_FA[t]}</button>`).join('')}</div>
+      <div class="seg seg-sm">${types.filter(t => t === 'all' || t === f || !state.rankTypeCounts || state.rankTypeCounts[t]).map(t => `<button class="${f === t ? 'on' : ''}" data-act="inv-filter" data-v="${t}">${t === 'all' ? 'همه' : TYPE_FA[t]}${state.rankTypeCounts ? ` <small>${num(state.rankTypeCounts[t] || 0)}</small>` : ''}</button>`).join('')}</div>
       ${status ? `<div class="inv-status">${status}</div>` : ''}
       ${summary}
       ${S.mode === 'district' && S.districts.length && list.length ? `<div class="btn-row" style="margin:10px 0 4px"><button class="btn btn-primary btn-sm" data-act="sc-plan">${icon('money')} کمپین با بودجه در همین منطقه</button><button class="btn btn-ghost btn-sm" data-act="sc-board">${icon('sort')} لیدربورد کامل</button></div>` : ''}
@@ -1785,9 +1810,11 @@ async function runFinder() {
     b = L.latLngBounds(ds.flatMap(d => (d.rings || [d.poly]).flat()));
     within = p => ds.some(d => (d.rings || [d.poly]).some(r => pointInPoly(p, r)));
   }
+  // pedestrian bridges from OpenStreetMap only add to the structures to keep away from; when Overpass is down
+  // the search still runs on the market list and the prebuilt roads
+  try { await loadOsmStructures(b.pad(0.1)); } catch { /* keep going without them */ }
   try {
-    await loadOsmStructures(b.pad(0.1));
-    await loadRoadsFor(b.pad(0.15));
+    await loadRoadsFor(insidePrebuilt(b, b.pad(0.15)));
   } catch {
     state.finder.status = 'idle'; renderPanel();
     toast('دریافت معابر از OpenStreetMap ممکن نشد.', 'err'); return;
@@ -1988,7 +2015,9 @@ function computePlan() {
   const cons = { perRoad: P.perRoad, locks: P.locks, excludes: P.excludes };
   const res = optimize(options, P.budget, P.objective, cons);
   const alt = Object.keys(OBJECTIVES).map(k => ({ k, r: k === P.objective ? res : optimize(options, P.budget, k, cons) }));
-  P.result = { res, alt, curve: budgetCurve(options, P.budget, P.objective, cons), skipped, nOptions: options.length, nEntries: entries.length };
+  // when nothing fits the budget, the cheapest buys are what helps («the smallest budget that buys something»)
+  const cheapest = options.filter(o => !P.excludes[o.id] && o.cost > 0).sort((a, b) => a.cost - b.cost).slice(0, 3);
+  P.result = { res, alt, curve: budgetCurve(options, P.budget, P.objective, cons), skipped, nOptions: options.length, nEntries: entries.length, cheapest };
 }
 
 function curveSVG(curve, budgetNow) {
@@ -2085,7 +2114,7 @@ function planHTML() {
       <td>${valueChip(fair && mp ? fair / mp : null)}${coefd ? ` <span class="chip acc" title="ضریب ارزشمندی دستی">×${num1(o.members[0].coef || 1)}</span>` : ''}</td>
       <td><button class="tg" data-act="pl-excl" data-id="${o.id}" title="حذف از پیشنهاد" aria-label="حذف">${icon('close')}</button></td></tr>`;
   }).join('');
-  const next = res.next.map(o => `<li><b>${esc(o.name)}</b> · ${toman(o.cost)} · ${compact(o.imp)} ایمپرشن <button class="btn btn-ghost btn-sm" data-act="pl-lock" data-id="${o.id}">اضافه کن</button></li>`).join('');
+  const next = (rows || !R.cheapest?.length ? res.next : R.cheapest).map(o => `<li><b>${esc(o.name)}</b> · ${toman(o.cost)} · ${compact(o.imp)} ایمپرشن <button class="btn btn-ghost btn-sm" data-act="pl-lock" data-id="${o.id}">اضافه کن</button></li>`).join('');
   const excluded = Object.keys(P.excludes).filter(k => P.excludes[k]);
   const warn = [
     res.over ? '<div class="note warnbox">هزینه سازه‌های قفل‌شده از بودجه بیشتر است.</div>' : '',
@@ -2096,8 +2125,8 @@ function planHTML() {
   return `${guideHTML('plan')}<div class="plan-grid">${cfg}<main class="plan-main">
     ${kpis}${P.cal ? seasonHTML(P.cal) : ''}${warn}
     <div class="s-card"><h3>سازه‌های پیشنهادی</h3><p class="s-desc">هدف «${OBJECTIVES[P.objective].fa}» · ${P.weeks} هفته · از بین ${R.nOptions} گزینه خرید (${R.nEntries} سازه). قفل = حتماً در کمپین؛ ✕ = کنار بگذار و دوباره بچین. ضریب ارزشمندی هر سازه (لیدربورد یا تب قیمت‌ها) در هدف بهینه‌سازی ضرب می‌شود.</p>
-      ${rows ? `<div class="tbl-wrap"><table class="cmp plan-tbl"><thead><tr><th></th><th>سازه</th><th>مجری</th><th>مدت قابل پرداخت</th><th>هزینه</th><th>ایمپرشن</th><th>مواجهه</th><th>CPM</th><th>هر ایمپرشن (تومان)</th><th>هر ثانیه دیده‌شدن (تومان)</th><th>ارزش خرید</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="s-desc">با این بودجه هیچ سازه‌ای قابل خرید نیست.</p>'}
-      ${next ? `<h3 style="margin-top:16px">گزینه‌های بعدی (اگر بودجه بیشتر شود)</h3><ul class="next-list">${next}</ul>` : ''}
+      ${rows ? `<div class="tbl-wrap"><table class="cmp plan-tbl"><thead><tr><th></th><th>سازه</th><th>مجری</th><th>مدت قابل پرداخت</th><th>هزینه</th><th>ایمپرشن</th><th>مواجهه</th><th>CPM</th><th>هر ایمپرشن (تومان)</th><th>هر ثانیه دیده‌شدن (تومان)</th><th>ارزش خرید</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="s-desc">با این بودجه هیچ سازه‌ای قابل خرید نیست.${R.cheapest?.length ? ` ارزان‌ترین گزینه برای ${P.weeks} هفته حدود <b>${toman(R.cheapest[0].cost)}</b> است؛ بودجه را دست‌کم همین‌قدر بگذارید.` : ''}</p>`}
+      ${next ? `<h3 style="margin-top:16px">${rows ? 'گزینه‌های بعدی (اگر بودجه بیشتر شود)' : 'ارزان‌ترین گزینه‌ها'}</h3><ul class="next-list">${next}</ul>` : ''}
     </div>
     <div class="s-grid">
       <div class="s-card"><h3>اگر هدف را عوض کنید</h3><p class="s-desc">همین بودجه و محدودیت‌ها، با هر هدف</p>
@@ -2816,7 +2845,7 @@ const TASKS = {
   plan: { icon: 'money', t: 'چیدن کمپین با بودجه مشخص', d: 'با بودجه و مدت کمپین، بهترین ترکیب سازه‌ها برای بیشترین ایمپرشن یا زمان مواجهه',
     steps: ['بودجه کل و مدت کمپین را در بخش «بودجه و مدت» وارد کنید.', 'هدف را انتخاب کنید: بیشترین ایمپرشن، بیشترین زمان مواجهه یا پوشش گسترده.', 'در صورت نیاز نوع سازه و مناطق را محدود کنید؛ پیشنهاد همان لحظه به‌روز می‌شود.', 'با قفل، سازه‌ای را نگه دارید و با ✕ حذف کنید؛ «کپی برای اکسل» جدول را برمی‌دارد.'] },
   compare: { icon: 'compare', t: 'مقایسه چند نقطه مشخص', d: 'هر نقطه از بزرگراه یا پل را روی نقشه بزنید و نقاط را کنار هم مقایسه کنید',
-    steps: ['روی هر نقطه از بزرگراه یا پل در نقشه کلیک کنید؛ تحلیل همان نقطه باز می‌شود.', '«افزودن به مقایسه» را بزنید. 5 نقطه نمونه از قبل در فهرست هستند.', '«مقایسه و برآورد کمپین» نقاط را کنار هم و ساعت‌به‌ساعت نشان می‌دهد.'] },
+    steps: ['{pick}؛ تحلیل همان نقطه باز می‌شود.', `«افزودن به مقایسه» را بزنید. ${DEMO ? '5 نقطه نمونه از قبل در فهرست هستند.' : 'برای شروع سریع، «با 5 نقطه نمونه شروع کنید» را بزنید.'}`, '«مقایسه و برآورد کمپین» نقاط را کنار هم و ساعت‌به‌ساعت نشان می‌دهد.'] },
   finder: { icon: 'spark', t: 'پیدا کردن جای بیلبورد جدید', d: 'بهترین نقاط خالی معابر یک منطقه برای نصب سازه تازه، دور از سازه‌های موجود',
     steps: ['نوع سازه جدید و نوع معابر را انتخاب کنید.', 'محدوده را «مناطق شهرداری» بگذارید و منطقه را بزنید، یا روی محدوده دلخواه زوم کنید.', '«جستجو» را بزنید؛ معابر رنگی می‌شوند و بهترین جایگاه‌ها شماره می‌گیرند.'] },
 };
@@ -2826,7 +2855,7 @@ function guideHTML(key) {
   if (!g || state.guide !== key) return '';
   return `<div class="guide" role="note">
     <div class="guide-head"><b>${icon(g.icon)} ${g.t}</b><button class="icon-btn sm" data-act="guide-close" aria-label="بستن راهنما" title="بستن راهنما">${icon('close')}</button></div>
-    <ol>${g.steps.map(x => `<li>${x}</li>`).join('')}</ol>
+    <ol>${g.steps.map(x => `<li>${x.replace('{pick}', pickPhrase('هر نقطه از بزرگراه یا پل در نقشه'))}</li>`).join('')}</ol>
   </div>`;
 }
 
@@ -2998,7 +3027,7 @@ function bindChrome() {
   $('#lyrDistricts').addEventListener('change', e => setDistrictLayer(e.target.checked));
   if (!CITY.districts) $('#lyrDistricts').closest('.switch-row').hidden = true;
   $('#lyrClick').checked = !!state.settings.clickAnalyze;
-  $('#lyrClick').addEventListener('change', e => { state.settings.clickAnalyze = e.target.checked; save(); toast(e.target.checked ? 'کلیک چپ روی نقشه نقطه را تحلیل می‌کند' : 'تحلیل فقط با کلیک راست', 'ok'); });
+  $('#lyrClick').addEventListener('change', e => { state.settings.clickAnalyze = e.target.checked; save(); if (!state.mapMode && !$('#modeHint').classList.contains('hide')) setModeHint(`${pickPhrase('هر نقطه از بزرگراه یا پل')} تا تحلیل شود`); if (state.listTab === 'sites' && !state.sites.length && !state.selectedId) renderPanel(); toast(e.target.checked ? 'کلیک چپ روی نقشه نقطه را تحلیل می‌کند' : 'تحلیل فقط با کلیک راست', 'ok'); });
   $('#lyrUnlock').checked = !!state.settings.unlockMove;
   $('#lyrUnlock').addEventListener('change', e => { state.settings.unlockMove = e.target.checked; save(); unlockedIds.clear(); drawStructures(); toast(e.target.checked ? 'سازه‌ها آزادند؛ با کشیدن جابه‌جا می‌شوند' : 'سازه‌ها قفل شدند', 'ok'); });
   document.addEventListener('click', e => {
