@@ -2331,7 +2331,7 @@ function onPlannerChange(t) {
 async function refreshFeed(manual = false) {
   const pr = state.pricing;
   const urls = [];
-  if (!DEMO && IS_TEHRAN) urls.push('data/prices.json'); // the team price sheet covers Tehran
+  if (!DEMO) urls.push(dataPath('prices.json')); // the team price sheet, split per city by its «شهر» column
   if (pr.feed.url) urls.push(pr.feed.url);
   if (DEMO) {
     if (manual) { pr.feed.updatedAt = new Date().toISOString(); pr.feed.count = state.inventory.filter(x => x.price).length; pr.feed.status = 'ok'; persistPricing(); toast('فید دمو به‌روز شد (قیمت‌ها فرضی‌اند)', 'ok'); renderPlanner(); }
