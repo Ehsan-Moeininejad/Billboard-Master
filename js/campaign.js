@@ -175,16 +175,29 @@ export function planCampaign(o) {
   boards.sort((a, b) => b.total - a.total || (a.price || Infinity) - (b.price || Infinity));
 
   // budget plan: best boards first, skipping ones that no longer fit the budget; no two boards within 300 m
-  const months = o.months || 1, plan = [];
-  let spent = 0;
+  const months = o.months || 1;
   const cap = o.count || (o.budget ? 40 : 8);
-  for (const b of boards) {
-    if (plan.length >= cap) break;
-    if (plan.some(p => dm(p.st, b.st) < 300)) continue;
-    const cost = (b.price || 0) * months;
-    if (o.budget && b.price && spent + cost > o.budget) continue;
-    if (o.budget && !b.price) continue;
-    plan.push(b); spent += cost;
+  const pick = order => {
+    const plan = []; let spent = 0;
+    for (const b of order) {
+      if (plan.length >= cap) break;
+      if (plan.some(p => dm(p.st, b.st) < 300)) continue;
+      const cost = (b.price || 0) * months;
+      if (o.budget && b.price && spent + cost > o.budget) continue;
+      if (o.budget && !b.price) continue;
+      plan.push(b); spent += cost;
+    }
+    return { plan, spent };
+  };
+  let { plan, spent } = pick(boards);
+  // With a budget, the most relevant board first can spend it all on one expensive structure. A second plan
+  // orders by relevant impressions per toman (impressions × category fit ÷ price, fit 30+ only); it is used
+  // when it reaches clearly more of the right audience (15%+).
+  if (o.budget) {
+    const reach = b => (b.mImp || 0) * b.fitPct / 100;
+    const alt = pick(boards.filter(b => b.price && b.mImp && b.fitPct >= 30).sort((a, b) => reach(b) / b.price - reach(a) / a.price));
+    const total = p => p.plan.reduce((a, b) => a + reach(b), 0);
+    if (total(alt) > total({ plan }) * 1.15) ({ plan, spent } = alt);
   }
   // whole campaign: impressions over all months and what each costs on average
   const imps = plan.reduce((a, b) => a + (b.mImp || 0) * months, 0);
