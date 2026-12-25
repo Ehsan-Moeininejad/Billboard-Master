@@ -1,5 +1,5 @@
 {
- "updatedAt": "2026-12-25T02:26:14.816Z",
+ "updatedAt": "2026-12-25T03:35:13.376Z",
  "cities": {
   "karaj": {
    "fa": "کرج",
@@ -9,7 +9,7 @@
    "districts": 10,
    "limited": false,
    "roadsAt": "2026-12-18T03:04:42.783Z",
-   "marketAt": "2026-12-25T02:23:13.536Z",
+   "marketAt": "2026-12-25T03:31:42.373Z",
    "trafficAt": "2026-12-18T03:12:54.007Z"
   },
   "isfahan": {
@@ -20,7 +20,7 @@
    "districts": 15,
    "limited": false,
    "roadsAt": "2026-12-24T23:43:25.745Z",
-   "marketAt": "2026-12-25T02:23:13.863Z",
+   "marketAt": "2026-12-25T03:31:42.403Z",
    "trafficAt": "2026-12-24T23:47:29.631Z"
   },
   "mashhad": {
@@ -31,7 +31,7 @@
    "districts": 12,
    "limited": false,
    "roadsAt": "2026-12-25T02:21:34.104Z",
-   "marketAt": "2026-12-25T02:23:14.149Z",
+   "marketAt": "2026-12-25T03:31:42.434Z",
    "trafficAt": "2026-12-25T02:24:48.069Z"
   },
   "shiraz": {
@@ -41,9 +41,9 @@
    "hotspots": 240,
    "districts": 11,
    "limited": false,
-   "roadsAt": "2026-12-17T23:47:51.421Z",
-   "marketAt": "2026-12-25T02:24:48.326Z",
-   "trafficAt": "2026-12-17T23:53:04.622Z"
+   "roadsAt": "2026-12-25T03:27:53.844Z",
+   "marketAt": "2026-12-25T03:31:42.464Z",
+   "trafficAt": "2026-12-25T03:33:29.112Z"
   },
   "kerman": {
    "fa": "کرمان",
@@ -53,7 +53,7 @@
    "districts": 5,
    "limited": true,
    "roadsAt": "2026-12-17T23:50:48.965Z",
-   "marketAt": "2026-12-25T02:24:48.522Z",
+   "marketAt": "2026-12-25T03:33:29.142Z",
    "trafficAt": "2026-12-17T23:54:08.992Z"
   },
   "yazd": {
@@ -64,7 +64,7 @@
    "districts": 0,
    "limited": false,
    "roadsAt": "2026-12-18T03:06:07.928Z",
-   "marketAt": "2026-12-25T02:24:48.728Z",
+   "marketAt": "2026-12-25T03:33:29.172Z",
    "trafficAt": "2026-12-18T03:18:23.918Z"
   },
   "sari": {
@@ -75,7 +75,7 @@
    "districts": 3,
    "limited": true,
    "roadsAt": "2026-12-24T23:44:55.438Z",
-   "marketAt": "2026-12-25T02:24:48.898Z",
+   "marketAt": "2026-12-25T03:33:29.199Z",
    "trafficAt": "2026-12-24T23:48:27.556Z"
   },
   "tabriz": {
@@ -86,19 +86,19 @@
    "districts": 0,
    "limited": false,
    "roadsAt": "2026-12-25T02:22:42.808Z",
-   "marketAt": "2026-12-25T02:24:49.169Z",
+   "marketAt": "2026-12-25T03:33:29.228Z",
    "trafficAt": "2026-12-25T02:26:14.645Z"
   },
   "gorgan": {
    "fa": "گرگان",
    "ready": true,
    "count": 65,
-   "hotspots": 31,
+   "hotspots": 36,
    "districts": 0,
    "limited": true,
-   "roadsAt": "2026-12-11T12:28:05.469Z",
-   "marketAt": "2026-12-25T02:26:14.815Z",
-   "trafficAt": "2026-12-11T12:31:55.807Z"
+   "roadsAt": "2026-12-25T03:31:10.461Z",
+   "marketAt": "2026-12-25T03:33:29.258Z",
+   "trafficAt": "2026-12-25T03:35:13.376Z"
   }
  }
 }
